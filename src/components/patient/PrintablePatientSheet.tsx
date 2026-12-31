@@ -79,7 +79,12 @@ export const PrintablePatientSheet: React.FC<Props> = ({
               <td className="border border-slate-300 px-2.5 py-1.5 font-bold bg-slate-50">
                 القسم / العناية
               </td>
-              <td className="border border-slate-300 px-2.5 py-1.5">{patient.ward}</td>
+              <td className="border border-slate-300 px-2.5 py-1.5">
+                <span className="font-bold">{patient.ward}</span>
+                {patient.bedOrRoom && (
+                  <span className="text-slate-700"> — {patient.bedOrRoom}</span>
+                )}
+              </td>
               <td className="border border-slate-300 px-2.5 py-1.5 font-bold bg-slate-50">
                 نوع الحجز
               </td>

@@ -1,21 +1,28 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import { BarChart3, Building2, Calendar, ClipboardList, Siren } from 'lucide-react';
-import { fetchConsultsForMonth } from '../services/firestoreService';
-import { ConsultRecord } from '../types';
+import { BarChart3, Building2, Calendar, ClipboardList, Siren, Users } from 'lucide-react';
+import { fetchConsultsForMonth, fetchPatientsForMonth } from '../services/firestoreService';
+import { ConsultRecord, Patient } from '../types';
 import { getCairoMonthString } from '../utils/cairoTime';
+import { normalizeWardName } from '../utils/wards';
 
 export const StatsPage: React.FC = () => {
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getCairoMonthString());
   const [consults, setConsults] = useState<ConsultRecord[]>([]);
+  const [monthPatients, setMonthPatients] = useState<Patient[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    fetchConsultsForMonth(selectedMonth)
-      .then((list) => {
-        if (active) setConsults(list);
+    Promise.all([
+      fetchConsultsForMonth(selectedMonth),
+      fetchPatientsForMonth(selectedMonth).catch(() => [] as Patient[])
+    ])
+      .then(([consultList, patientList]) => {
+        if (!active) return;
+        setConsults(consultList);
+        setMonthPatients(patientList);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -42,13 +49,25 @@ export const StatsPage: React.FC = () => {
     const closedCount = consults.filter((c) => c.status === 'closed').length;
     const inProgressCount = consults.filter((c) => c.status === 'in_progress').length;
 
-    const wardCounts: Record<string, number> = {};
+    // Ward distribution of converted consults (dynamically includes all custom wards)
+    const consultWardCounts: Record<string, number> = {};
     for (const c of consults) {
       if (c.status === 'converted' && c.convertedWard) {
-        wardCounts[c.convertedWard] = (wardCounts[c.convertedWard] ?? 0) + 1;
+        const w = normalizeWardName(c.convertedWard);
+        if (w) consultWardCounts[w] = (consultWardCounts[w] ?? 0) + 1;
       }
     }
-    const wardDistribution = Object.entries(wardCounts)
+    const wardDistribution = Object.entries(consultWardCounts)
+      .map(([ward, count]) => ({ ward, count }))
+      .sort((a, b) => b.count - a.count);
+
+    // Ward distribution of ALL patients admitted during the month (active + archived, including direct & custom wards)
+    const admissionWardCounts: Record<string, number> = {};
+    for (const p of monthPatients) {
+      const w = normalizeWardName(p.ward);
+      if (w) admissionWardCounts[w] = (admissionWardCounts[w] ?? 0) + 1;
+    }
+    const admissionWardDistribution = Object.entries(admissionWardCounts)
       .map(([ward, count]) => ({ ward, count }))
       .sort((a, b) => b.count - a.count);
 
@@ -62,9 +81,11 @@ export const StatsPage: React.FC = () => {
       closedCount,
       inProgressCount,
       wardDistribution,
+      admissionWardDistribution,
+      totalAdmissions: monthPatients.length,
       totalConverted: primaryCount + coAdmissionCount + consultFuCount
     };
-  }, [consults]);
+  }, [consults, monthPatients]);
 
   const breakdownRows = [
     { label: 'حجز أساسي (Primary)', count: stats.primaryCount, color: 'bg-teal-600' },
@@ -86,7 +107,7 @@ export const StatsPage: React.FC = () => {
             الإحصائيات الشهرية للعروض والحجز
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            تُحتسب كل حالة وفق تاريخ الشفت الخاص بها (نظام الـ 8 صباحاً بتوقيت القاهرة).
+            تُحتسب كل حالة وفق تاريخ الشفت الخاص بها (نظام الـ 8 صباحاً بتوقيت القاهرة) وتشمل جميع الأقسام المخصصة.
           </p>
         </div>
 
@@ -152,7 +173,7 @@ export const StatsPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Conversion Breakdown */}
+          {/* Conversion Breakdown & Converted Ward Distribution */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-soft space-y-4">
               <h2 className="font-bold text-slate-900 dark:text-white">
@@ -190,11 +211,11 @@ export const StatsPage: React.FC = () => {
               )}
             </section>
 
-            {/* Ward Distribution */}
+            {/* Converted Consults Ward Distribution */}
             <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-soft space-y-4">
               <h2 className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Building2 className="w-5 h-5 text-brand-700 dark:text-brand-400" />
-                توزيع الحالات المحوّلة حسب القسم / العناية
+                توزيع الحالات المحوّلة من العروض حسب القسم / العناية
               </h2>
 
               {stats.wardDistribution.length === 0 ? (
@@ -228,6 +249,49 @@ export const StatsPage: React.FC = () => {
               )}
             </section>
           </div>
+
+          {/* All Monthly Admissions by Ward (Direct + Converted, Active + Archived, All Custom Wards) */}
+          <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-soft space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Users className="w-5 h-5 text-brand-700 dark:text-brand-400" />
+                إجمالي الدخول والمتابعة حسب القسم / العناية (النشط والمؤرشف)
+              </h2>
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-brand-100 text-brand-800 dark:bg-brand-900/60 dark:text-brand-300">
+                الإجمالي: <span className="ltr-num">{stats.totalAdmissions}</span>
+              </span>
+            </div>
+
+            {stats.admissionWardDistribution.length === 0 ? (
+              <p className="text-sm text-slate-500 dark:text-slate-400 py-4 text-center">
+                لا توجد حالات دخول مسجلة خلال هذا الشهر بعد.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3.5">
+                {stats.admissionWardDistribution.map((item) => {
+                  const percent = pct(item.count, stats.totalAdmissions);
+                  return (
+                    <div key={item.ward} className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs sm:text-sm font-bold">
+                        <span className="text-slate-700 dark:text-slate-200">{item.ward}</span>
+                        <span className="ltr-num text-brand-700 dark:text-brand-400">
+                          {item.count} ({percent}%)
+                        </span>
+                      </div>
+                      <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                        <motion.div
+                          initial={{ width: 0 }}
+                          animate={{ width: `${percent}%` }}
+                          transition={{ duration: 0.45, ease: 'easeOut' }}
+                          className="h-full rounded-full bg-gradient-to-l from-teal-600 to-sky-500"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         </>
       )}
     </div>

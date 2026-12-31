@@ -27,10 +27,12 @@ import { normalizeNumericInput, parseNumericValue } from '../utils/numeric';
 import { useAuth } from '../contexts/AuthContext';
 import { useDepartment } from '../contexts/DepartmentContext';
 import { Modal } from '../components/Modal';
+import { WardSelector } from '../components/WardSelector';
+import { resolveWardSelection } from '../utils/wards';
 
 export const ConsultsPage: React.FC = () => {
   const { profile, isAdmin } = useAuth();
-  const { wards, currentShiftDate } = useDepartment();
+  const { availableWards, currentShiftDate } = useDepartment();
   const navigate = useNavigate();
 
   const [activeTab, setActiveTab] = useState<ConsultType>('er');
@@ -69,9 +71,12 @@ export const ConsultsPage: React.FC = () => {
 
   // Convert modal
   const [convertingConsult, setConvertingConsult] = useState<ConsultRecord | null>(null);
-  const [targetWard, setTargetWard] = useState(wards[0] ?? 'الداخلي');
+  const [targetWardOption, setTargetWardOption] = useState(availableWards[0] ?? 'الداخلي');
+  const [targetCustomWard, setTargetCustomWard] = useState('');
+  const [targetBedOrRoom, setTargetBedOrRoom] = useState('');
   const [targetAdmissionType, setTargetAdmissionType] = useState<AdmissionType>('primary');
   const [targetFollowUpType, setTargetFollowUpType] = useState('');
+  const [convertError, setConvertError] = useState<string | null>(null);
   const [converting, setConverting] = useState(false);
 
   // Close (One-time) modal
@@ -248,12 +253,19 @@ export const ConsultsPage: React.FC = () => {
   const handleConfirmConvert = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!convertingConsult || converting || !profile) return;
+    const resolvedWard = resolveWardSelection(targetWardOption, targetCustomWard);
+    if (!resolvedWard) {
+      setConvertError('يرجى كتابة اسم القسم / المكان.');
+      return;
+    }
+    setConvertError(null);
     setConverting(true);
     try {
       const newPatientId = await convertConsultToPatient(
         convertingConsult,
         {
-          ward: targetWard,
+          ward: resolvedWard,
+          bedOrRoom: targetBedOrRoom.trim(),
           admissionType: targetAdmissionType,
           followUpType: targetFollowUpType
         },
@@ -261,6 +273,8 @@ export const ConsultsPage: React.FC = () => {
       );
       setConvertingConsult(null);
       navigate(`/patients/${newPatientId}`);
+    } catch {
+      setConvertError('تعذر تحويل العرض. حاول مرة أخرى.');
     } finally {
       setConverting(false);
     }
@@ -538,9 +552,12 @@ export const ConsultsPage: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setConvertingConsult(c);
-                      setTargetWard(wards[0] ?? 'الداخلي');
+                      setTargetWardOption(availableWards[0] ?? 'الداخلي');
+                      setTargetCustomWard('');
+                      setTargetBedOrRoom('');
                       setTargetAdmissionType('primary');
                       setTargetFollowUpType('');
+                      setConvertError(null);
                     }}
                     className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-xs sm:text-sm font-bold transition"
                   >
@@ -871,21 +888,28 @@ export const ConsultsPage: React.FC = () => {
         }
       >
         <form onSubmit={handleConfirmConvert} className="space-y-4">
+          <WardSelector
+            label="القسم / العناية المستهدف (Ward / ICU)"
+            options={availableWards}
+            selectedOption={targetWardOption}
+            customWard={targetCustomWard}
+            onSelectedOptionChange={setTargetWardOption}
+            onCustomWardChange={setTargetCustomWard}
+            selectClassName="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-brand-500"
+            inputClassName="w-full rounded-xl border border-brand-400 dark:border-brand-600 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-brand-500"
+          />
+
           <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-              القسم / العناية المستهدف (Ward / ICU)
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              تفاصيل الغرفة / السرير — اختياري
             </label>
-            <select
-              value={targetWard}
-              onChange={(e) => setTargetWard(e.target.value)}
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm font-bold"
-            >
-              {wards.map((w) => (
-                <option key={w} value={w}>
-                  {w}
-                </option>
-              ))}
-            </select>
+            <input
+              type="text"
+              value={targetBedOrRoom}
+              onChange={(e) => setTargetBedOrRoom(e.target.value)}
+              placeholder="مثال: غرفة 3 — سرير 2 / سرير عناية 5"
+              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm font-semibold"
+            />
           </div>
 
           <div>
@@ -922,6 +946,12 @@ export const ConsultsPage: React.FC = () => {
               className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm font-semibold"
             />
           </div>
+
+          {convertError && (
+            <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 p-3 text-xs font-semibold text-rose-700 dark:text-rose-300">
+              {convertError}
+            </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <button

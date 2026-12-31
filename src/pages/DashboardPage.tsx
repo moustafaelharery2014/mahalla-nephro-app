@@ -21,6 +21,7 @@ import { ADMISSION_TYPE_META, ORIGIN_META } from '../utils/constants';
 import { useDepartment } from '../contexts/DepartmentContext';
 import { getLabSeverity } from '../utils/numeric';
 import { formatDateArabic } from '../utils/cairoTime';
+import { mergeWardLists } from '../utils/wards';
 import { AddPatientModal } from '../components/AddPatientModal';
 
 export const DashboardPage: React.FC = () => {
@@ -63,6 +64,20 @@ export const DashboardPage: React.FC = () => {
     return () => unsubShift();
   }, [currentShiftDate]);
 
+  // Dynamic union of permanent configured department wards + unique wards on currently active patients.
+  // Ad-hoc custom wards disappear automatically once all their active patients are archived.
+  const dashboardWards = useMemo(
+    () => mergeWardLists(wards, patients.map((p) => p.ward)),
+    [wards, patients]
+  );
+
+  // Reset active ward filter if an ad-hoc custom ward disappeared after its last patient was archived
+  useEffect(() => {
+    if (selectedWard !== 'ALL' && !dashboardWards.includes(selectedWard)) {
+      setSelectedWard('ALL');
+    }
+  }, [selectedWard, dashboardWards]);
+
   const erConsultsTodayCount = useMemo(
     () => todayShiftConsults.filter((c) => c.consultType === 'er').length,
     [todayShiftConsults]
@@ -83,17 +98,18 @@ export const DashboardPage: React.FC = () => {
       if (selectedWard !== 'ALL' && p.ward !== selectedWard) return false;
       if (selectedAdmissionType !== 'ALL' && p.admissionType !== selectedAdmissionType) return false;
       if (q) {
-        const hay = `${p.name} ${p.provisionalDiagnosis} ${p.ward} ${p.followUpType}`.toLowerCase();
+        const hay = `${p.name} ${p.provisionalDiagnosis} ${p.ward} ${p.bedOrRoom ?? ''} ${p.followUpType}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
   }, [patients, search, selectedWard, selectedAdmissionType]);
 
-  // Group filtered patients by Ward/ICU preserving configured ward order + any legacy custom wards
+  // Group filtered patients by Ward/ICU preserving configured ward order + active custom wards
   const groupedByWard = useMemo(() => {
-    const allWardNames = Array.from(
-      new Set([...wards, ...filteredPatients.map((p) => p.ward)])
+    const allWardNames = mergeWardLists(
+      dashboardWards,
+      filteredPatients.map((p) => p.ward)
     );
     const groups: { ward: string; items: Patient[] }[] = [];
     for (const w of allWardNames) {
@@ -103,7 +119,7 @@ export const DashboardPage: React.FC = () => {
       }
     }
     return groups;
-  }, [wards, filteredPatients]);
+  }, [dashboardWards, filteredPatients]);
 
   const missingDailyProgressCount = useMemo(
     () => patients.filter((p) => p.lastProgressShiftDate !== currentShiftDate).length,
@@ -183,7 +199,7 @@ export const DashboardPage: React.FC = () => {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="بحث باسم المريض أو التشخيص أو القسم..."
+            placeholder="بحث باسم المريض أو التشخيص أو القسم أو الغرفة..."
             className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-10 pl-3.5 py-2.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-brand-500"
           />
         </div>
@@ -201,7 +217,7 @@ export const DashboardPage: React.FC = () => {
           >
             كل الأقسام ({patients.length})
           </button>
-          {wards.map((w) => {
+          {dashboardWards.map((w) => {
             const count = patients.filter((p) => p.ward === w).length;
             const active = selectedWard === w;
             return (
@@ -341,7 +357,7 @@ export const DashboardPage: React.FC = () => {
                                     <h3 className="font-extrabold text-slate-900 dark:text-white truncate text-base">
                                       {patient.name}
                                     </h3>
-                                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5">
+                                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-1.5">
                                       <span>
                                         {patient.age !== null ? `${patient.age} سنة` : 'العمر غير مسجل'}
                                       </span>
@@ -350,6 +366,11 @@ export const DashboardPage: React.FC = () => {
                                       <span>•</span>
                                       <span>دخول {formatDateArabic(patient.admissionDate)}</span>
                                     </div>
+                                    {patient.bedOrRoom && (
+                                      <div className="mt-1 inline-flex items-center px-2 py-0.5 rounded-md bg-brand-50 dark:bg-brand-950/50 border border-brand-200/70 dark:border-brand-800/70 text-[11px] font-bold text-brand-800 dark:text-brand-300">
+                                        {patient.bedOrRoom}
+                                      </div>
+                                    )}
                                   </div>
                                 </div>
 

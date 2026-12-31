@@ -34,9 +34,11 @@ import {
   ProgressNote
 } from '../types';
 import { ADMISSION_TYPE_META, ARCHIVE_OUTCOMES, ORIGIN_META } from '../utils/constants';
+import { mergeWardLists, resolveWardSelection } from '../utils/wards';
 import { useAuth } from '../contexts/AuthContext';
 import { useDepartment } from '../contexts/DepartmentContext';
 import { Modal } from '../components/Modal';
+import { WardSelector } from '../components/WardSelector';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { PatientDemographicsTab } from '../components/patient/PatientDemographicsTab';
 import { PatientProgressTab } from '../components/patient/PatientProgressTab';
@@ -51,7 +53,7 @@ export const PatientDetailPage: React.FC = () => {
   const { patientId } = useParams<{ patientId: string }>();
   const navigate = useNavigate();
   const { profile, isAdmin } = useAuth();
-  const { wards } = useDepartment();
+  const { availableWards } = useDepartment();
 
   const [activeTab, setActiveTab] = useState<PatientTab>('demographics');
   const [patient, setPatient] = useState<Patient | null>(null);
@@ -69,7 +71,10 @@ export const PatientDetailPage: React.FC = () => {
 
   // Restore modal
   const [restoreModalOpen, setRestoreModalOpen] = useState(false);
-  const [restoreWard, setRestoreWard] = useState(wards[0] ?? 'الداخلي');
+  const [restoreWardOption, setRestoreWardOption] = useState(availableWards[0] ?? 'الداخلي');
+  const [restoreCustomWard, setRestoreCustomWard] = useState('');
+  const [restoreBedOrRoom, setRestoreBedOrRoom] = useState('');
+  const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
 
   const [deleting, setDeleting] = useState(false);
@@ -99,25 +104,40 @@ export const PatientDetailPage: React.FC = () => {
     };
   }, [patientId]);
 
-  // Build calculator prefill from patient's demographics + latest panel labs
+  const restoreWardOptions = useMemo(
+    () => mergeWardLists(availableWards, patient ? [patient.ward] : []),
+    [availableWards, patient]
+  );
+
+  // Build calculator prefill from patient's demographics + latest non-empty panel labs (including Urea)
   const calculatorPrefill = useMemo<CalculatorPrefill>(() => {
     if (!patient) return {};
-    const latestPanel = labs.find((l) => l.recordType === 'panel');
+    const panelLabs = labs.filter((l) => l.recordType === 'panel');
+    const latestLabVal = (field: 'cr' | 'urea' | 'ph' | 'pco2' | 'hco3' | 'na') => {
+      const fromPanel = panelLabs.find((l) => l[field]?.trim())?.[field]?.trim();
+      if (fromPanel) return fromPanel;
+      const snapVal = patient.latestLabs?.[field];
+      return snapVal !== undefined && snapVal !== null ? String(snapVal) : undefined;
+    };
+
     return {
       patientName: patient.name,
       age: patient.age !== null ? String(patient.age) : undefined,
       sex: patient.sex,
-      cr: latestPanel?.cr || (patient.latestLabs?.cr !== undefined && patient.latestLabs?.cr !== null ? String(patient.latestLabs.cr) : undefined),
-      ph: latestPanel?.ph || (patient.latestLabs?.ph !== undefined && patient.latestLabs?.ph !== null ? String(patient.latestLabs.ph) : undefined),
-      pco2: latestPanel?.pco2 || (patient.latestLabs?.pco2 !== undefined && patient.latestLabs?.pco2 !== null ? String(patient.latestLabs.pco2) : undefined),
-      hco3: latestPanel?.hco3 || (patient.latestLabs?.hco3 !== undefined && patient.latestLabs?.hco3 !== null ? String(patient.latestLabs.hco3) : undefined),
-      na: latestPanel?.na || (patient.latestLabs?.na !== undefined && patient.latestLabs?.na !== null ? String(patient.latestLabs.na) : undefined),
+      cr: latestLabVal('cr'),
+      urea: latestLabVal('urea'),
+      ph: latestLabVal('ph'),
+      pco2: latestLabVal('pco2'),
+      hco3: latestLabVal('hco3'),
+      na: latestLabVal('na'),
       defaultTab: 'egfr'
     };
   }, [patient, labs]);
 
-  const handleOpenCalculator = () => {
-    navigate('/calculators', { state: { prefill: calculatorPrefill } });
+  const handleOpenCalculator = (tab: NonNullable<CalculatorPrefill['defaultTab']> = 'egfr') => {
+    navigate('/calculators', {
+      state: { prefill: { ...calculatorPrefill, defaultTab: tab } }
+    });
   };
 
   const handleArchiveSubmit = async (e: React.FormEvent) => {
@@ -136,10 +156,23 @@ export const PatientDetailPage: React.FC = () => {
   const handleRestoreSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!patient || !profile || restoring) return;
+    const resolvedWard = resolveWardSelection(restoreWardOption, restoreCustomWard);
+    if (!resolvedWard) {
+      setRestoreError('يرجى كتابة اسم القسم / المكان.');
+      return;
+    }
+    setRestoreError(null);
     setRestoring(true);
     try {
-      await restoreArchivedPatient(patient.id, restoreWard, profile.displayName);
+      await restoreArchivedPatient(
+        patient.id,
+        resolvedWard,
+        profile.displayName,
+        restoreBedOrRoom
+      );
       setRestoreModalOpen(false);
+    } catch {
+      setRestoreError('تعذر استعادة المريض. حاول مرة أخرى.');
     } finally {
       setRestoring(false);
     }
@@ -247,6 +280,11 @@ export const PatientDetailPage: React.FC = () => {
                     <span className="font-bold text-slate-700 dark:text-slate-200">
                       {patient.ward}
                     </span>
+                    {patient.bedOrRoom && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-brand-50 dark:bg-brand-950/60 border border-brand-200/80 dark:border-brand-800/80 text-[11px] font-bold text-brand-800 dark:text-brand-300">
+                        {patient.bedOrRoom}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -281,15 +319,6 @@ export const PatientDetailPage: React.FC = () => {
                 تصدير / طباعة PDF
               </button>
 
-              <button
-                type="button"
-                onClick={handleOpenCalculator}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand-50 dark:bg-brand-950/60 border border-brand-200 dark:border-brand-800 text-brand-800 dark:text-brand-300 hover:bg-brand-100 dark:hover:bg-brand-900/60 text-xs font-bold transition"
-              >
-                <Calculator className="w-4 h-4" />
-                حساب سريع (eGFR / ABG / بيكارب)
-              </button>
-
               {patient.status === 'active' ? (
                 <button
                   type="button"
@@ -303,7 +332,10 @@ export const PatientDetailPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    setRestoreWard(patient.ward || wards[0] || 'الداخلي');
+                    setRestoreWardOption(patient.ward || availableWards[0] || 'الداخلي');
+                    setRestoreCustomWard('');
+                    setRestoreBedOrRoom(patient.bedOrRoom ?? '');
+                    setRestoreError(null);
                     setRestoreModalOpen(true);
                   }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-bold transition"
@@ -325,6 +357,32 @@ export const PatientDetailPage: React.FC = () => {
                 </button>
               )}
             </div>
+          </div>
+
+          {/* Quick-Calculator Links (Auto-prefilled with latest Cr, ABG, HCO3 & Urea) */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-3 border-t border-slate-200/70 dark:border-slate-800">
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 ml-1">
+              <Calculator className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" />
+              حساب سريع:
+            </span>
+            {(
+              [
+                { id: 'egfr', label: 'eGFR (CKD-EPI 2021)' },
+                { id: 'abg', label: 'ABG Analyzer' },
+                { id: 'bicarb', label: 'HCO3 Deficit' },
+                { id: 'ktv', label: 'Kt/V & URR' }
+              ] as const
+            ).map((calc) => (
+              <button
+                key={calc.id}
+                type="button"
+                onClick={() => handleOpenCalculator(calc.id)}
+                dir="ltr"
+                className="ltr-field inline-flex items-center px-2.5 py-1 rounded-lg bg-brand-50 dark:bg-brand-950/50 border border-brand-200/80 dark:border-brand-800/80 text-brand-800 dark:text-brand-300 hover:bg-brand-100 dark:hover:bg-brand-900/60 text-xs font-bold transition"
+              >
+                {calc.label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -453,22 +511,33 @@ export const PatientDetailPage: React.FC = () => {
           title="إعادة المريض للقسم النشط"
         >
           <form onSubmit={handleRestoreSubmit} className="space-y-4">
+            <WardSelector
+              label="اختر القسم / العناية"
+              options={restoreWardOptions}
+              selectedOption={restoreWardOption}
+              customWard={restoreCustomWard}
+              onSelectedOptionChange={setRestoreWardOption}
+              onCustomWardChange={setRestoreCustomWard}
+              selectClassName="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-brand-500"
+              inputClassName="w-full rounded-xl border border-brand-400 dark:border-brand-600 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-brand-500"
+            />
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                اختر القسم / العناية
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                تفاصيل الغرفة / السرير — اختياري
               </label>
-              <select
-                value={restoreWard}
-                onChange={(e) => setRestoreWard(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm font-bold"
-              >
-                {wards.map((w) => (
-                  <option key={w} value={w}>
-                    {w}
-                  </option>
-                ))}
-              </select>
+              <input
+                type="text"
+                value={restoreBedOrRoom}
+                onChange={(e) => setRestoreBedOrRoom(e.target.value)}
+                placeholder="مثال: غرفة 3 — سرير 2 / سرير عناية 5"
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm font-semibold"
+              />
             </div>
+            {restoreError && (
+              <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 p-3 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                {restoreError}
+              </div>
+            )}
             <div className="flex justify-end gap-2">
               <button
                 type="button"

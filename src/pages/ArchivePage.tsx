@@ -76,7 +76,7 @@ export const ArchivePage: React.FC = () => {
     return patients.filter((p) => {
       if (outcomeFilter !== 'ALL' && p.archiveOutcome !== outcomeFilter) return false;
       if (q) {
-        const hay = `${p.name} ${p.provisionalDiagnosis} ${p.archiveOutcome ?? ''} ${p.ward}`.toLowerCase();
+        const hay = `${p.name} ${p.provisionalDiagnosis} ${p.archiveOutcome ?? ''} ${p.ward} ${p.bedOrRoom ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -128,7 +128,7 @@ export const ArchivePage: React.FC = () => {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="بحث بالاسم أو التشخيص أو النتيجة..."
+            placeholder="بحث بالاسم أو القسم / العناية أو التشخيص أو النتيجة..."
             className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pr-10 pl-3.5 py-2.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-brand-500"
           />
         </div>
@@ -208,8 +208,15 @@ export const ArchivePage: React.FC = () => {
                   </span>
                 </div>
 
-                <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-2 gap-y-0.5">
-                  <span>{p.ward}</span>
+                <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-bold">
+                    {p.ward}
+                    {p.bedOrRoom && (
+                      <span className="font-semibold text-brand-700 dark:text-brand-400">
+                        • {p.bedOrRoom}
+                      </span>
+                    )}
+                  </span>
                   <span>•</span>
                   <span>دخول: {formatDateArabic(p.admissionDate)}</span>
                   {p.archivedAt && (

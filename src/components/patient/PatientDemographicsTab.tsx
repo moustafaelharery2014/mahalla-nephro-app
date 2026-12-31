@@ -1,12 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Edit3, Save, X } from 'lucide-react';
 import { AdmissionType, Patient, PatientOrigin, PatientSex } from '../../types';
 import { ADMISSION_TYPE_META, ORIGIN_META } from '../../utils/constants';
 import { formatDateArabic, formatTimestampCairo } from '../../utils/cairoTime';
 import { normalizeNumericInput, parseNumericValue } from '../../utils/numeric';
+import { mergeWardLists, resolveWardSelection } from '../../utils/wards';
 import { updatePatientHeader } from '../../services/firestoreService';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDepartment } from '../../contexts/DepartmentContext';
+import { WardSelector } from '../WardSelector';
 
 interface Props {
   patient: Patient;
@@ -14,7 +16,7 @@ interface Props {
 
 export const PatientDemographicsTab: React.FC<Props> = ({ patient }) => {
   const { profile } = useAuth();
-  const { wards } = useDepartment();
+  const { availableWards } = useDepartment();
 
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -23,7 +25,9 @@ export const PatientDemographicsTab: React.FC<Props> = ({ patient }) => {
   const [name, setName] = useState(patient.name);
   const [age, setAge] = useState(patient.age !== null ? String(patient.age) : '');
   const [sex, setSex] = useState<PatientSex>(patient.sex);
-  const [ward, setWard] = useState(patient.ward);
+  const [selectedWardOption, setSelectedWardOption] = useState(patient.ward);
+  const [customWard, setCustomWard] = useState('');
+  const [bedOrRoom, setBedOrRoom] = useState(patient.bedOrRoom ?? '');
   const [admissionType, setAdmissionType] = useState<AdmissionType>(patient.admissionType);
   const [followUpType, setFollowUpType] = useState(patient.followUpType);
   const [admissionDate, setAdmissionDate] = useState(patient.admissionDate);
@@ -44,7 +48,9 @@ export const PatientDemographicsTab: React.FC<Props> = ({ patient }) => {
     setName(patient.name);
     setAge(patient.age !== null ? String(patient.age) : '');
     setSex(patient.sex);
-    setWard(patient.ward);
+    setSelectedWardOption(patient.ward);
+    setCustomWard('');
+    setBedOrRoom(patient.bedOrRoom ?? '');
     setAdmissionType(patient.admissionType);
     setFollowUpType(patient.followUpType);
     setAdmissionDate(patient.admissionDate);
@@ -61,7 +67,10 @@ export const PatientDemographicsTab: React.FC<Props> = ({ patient }) => {
     setLocalExam(patient.localExam);
   }, [patient, editing]);
 
-  const wardOptions = Array.from(new Set([...wards, patient.ward]));
+  const wardOptions = useMemo(
+    () => mergeWardLists(availableWards, [patient.ward]),
+    [availableWards, patient.ward]
+  );
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,6 +79,13 @@ export const PatientDemographicsTab: React.FC<Props> = ({ patient }) => {
       setError('اسم المريض مطلوب.');
       return;
     }
+
+    const resolvedWard = resolveWardSelection(selectedWardOption, customWard);
+    if (!resolvedWard) {
+      setError('يرجى كتابة اسم القسم / المكان.');
+      return;
+    }
+
     const parsedAge = parseNumericValue(age);
     if (age.trim() && (parsedAge === null || parsedAge < 0 || parsedAge > 130)) {
       setError('يرجى إدخال عمر صحيح.');
@@ -85,7 +101,8 @@ export const PatientDemographicsTab: React.FC<Props> = ({ patient }) => {
           name: name.trim(),
           age: parsedAge,
           sex,
-          ward,
+          ward: resolvedWard,
+          bedOrRoom: bedOrRoom.trim(),
           admissionType,
           followUpType: followUpType.trim(),
           admissionDate,
@@ -176,23 +193,29 @@ export const PatientDemographicsTab: React.FC<Props> = ({ patient }) => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <WardSelector
+            options={wardOptions}
+            selectedOption={selectedWardOption}
+            customWard={customWard}
+            onSelectedOptionChange={setSelectedWardOption}
+            onCustomWardChange={setCustomWard}
+          />
           <div>
             <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
-              القسم / العناية
+              تفاصيل الغرفة / السرير — اختياري
             </label>
-            <select
-              value={ward}
-              onChange={(e) => setWard(e.target.value)}
+            <input
+              type="text"
+              value={bedOrRoom}
+              onChange={(e) => setBedOrRoom(e.target.value)}
+              placeholder="مثال: غرفة 3 — سرير 2 / سرير عناية 5"
               className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-semibold"
-            >
-              {wardOptions.map((w) => (
-                <option key={w} value={w}>
-                  {w}
-                </option>
-              ))}
-            </select>
+            />
           </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
               نوع الحجز
@@ -410,6 +433,11 @@ export const PatientDemographicsTab: React.FC<Props> = ({ patient }) => {
           <div className="rounded-xl bg-slate-50 dark:bg-slate-950 p-3 border border-slate-200/70 dark:border-slate-800">
             <div className="text-[11px] text-slate-500">القسم / العناية</div>
             <div className="font-bold text-slate-900 dark:text-white mt-0.5">{patient.ward}</div>
+            {patient.bedOrRoom && (
+              <div className="text-[11px] font-semibold text-brand-700 dark:text-brand-400 mt-0.5">
+                {patient.bedOrRoom}
+              </div>
+            )}
           </div>
           <div className="rounded-xl bg-slate-50 dark:bg-slate-950 p-3 border border-slate-200/70 dark:border-slate-800">
             <div className="text-[11px] text-slate-500">تاريخ الدخول</div>

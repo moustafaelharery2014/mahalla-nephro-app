@@ -25,6 +25,7 @@ import {
 import { UserProfile } from '../types';
 import { DEFAULT_WARDS } from '../utils/constants';
 import { getCairoDateString } from '../utils/cairoTime';
+import { normalizeWardName } from '../utils/wards';
 
 export const AdminPage: React.FC = () => {
   const { profile, isAdmin } = useAuth();
@@ -102,7 +103,7 @@ export const AdminPage: React.FC = () => {
   };
 
   const handleAddWard = () => {
-    const clean = newWard.trim();
+    const clean = normalizeWardName(newWard);
     if (!clean) return;
     if (editableWards.includes(clean)) {
       showToast('err', 'هذا القسم موجود بالفعل في القائمة.');

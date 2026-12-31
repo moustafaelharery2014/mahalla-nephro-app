@@ -41,6 +41,7 @@ export interface Patient {
   age: number | null;
   sex: PatientSex;
   ward: string;
+  bedOrRoom?: string;
   admissionType: AdmissionType;
   followUpType: string;
   admissionDate: string; // YYYY-MM-DD
@@ -67,6 +68,7 @@ export interface Patient {
   // Latest lab snapshot for quick calculator pre-fill
   latestLabs?: {
     cr?: number | null;
+    urea?: number | null;
     k?: number | null;
     na?: number | null;
     hb?: number | null;
@@ -239,9 +241,10 @@ export interface CalculatorPrefill {
   age?: string;
   sex?: PatientSex;
   cr?: string;
+  urea?: string;
   ph?: string;
   pco2?: string;
   hco3?: string;
   na?: string;
-  defaultTab?: 'egfr' | 'abg' | 'bicarb';
+  defaultTab?: 'egfr' | 'abg' | 'bicarb' | 'ktv';
 }

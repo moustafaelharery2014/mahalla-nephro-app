@@ -38,6 +38,7 @@ import {
 import { DEFAULT_WARDS } from '../utils/constants';
 import { getCairoDateString, getCairoShiftDate } from '../utils/cairoTime';
 import { parseNumericValue } from '../utils/numeric';
+import { mergeWardLists, normalizeWardName } from '../utils/wards';
 import { requireDb } from './firebase';
 
 // ============================================================================
@@ -55,12 +56,13 @@ export function subscribeDepartmentSettings(
     (snap) => {
       if (snap.exists()) {
         const data = snap.data();
-        const wards =
+        const rawWards =
           Array.isArray(data.wards) && data.wards.length > 0
             ? (data.wards as string[])
             : DEFAULT_WARDS;
+        const wards = mergeWardLists(rawWards);
         onData({
-          wards,
+          wards: wards.length > 0 ? wards : DEFAULT_WARDS,
           updatedBy: data.updatedBy,
           updatedAt: data.updatedAt ?? null
         });
@@ -77,7 +79,7 @@ export function subscribeDepartmentSettings(
 
 export async function saveDepartmentWards(wards: string[], actorName: string): Promise<void> {
   const db = requireDb();
-  const cleaned = Array.from(new Set(wards.map((w) => w.trim()).filter(Boolean)));
+  const cleaned = mergeWardLists(wards);
   await setDoc(
     doc(db, 'settings', 'department'),
     {
@@ -155,12 +157,17 @@ export async function updateUserRole(uid: string, role: UserRole): Promise<void>
 
 function mapPatientDoc(id: string, data: Record<string, unknown>): Patient {
   const vitals = (data.initialVitals as Record<string, string> | undefined) ?? {};
+  const rawWard = String(data.ward ?? DEFAULT_WARDS[0]);
+  const normalizedWard = normalizeWardName(rawWard) || DEFAULT_WARDS[0];
+  const rawBedOrRoom =
+    typeof data.bedOrRoom === 'string' ? data.bedOrRoom.trim() : '';
   return {
     id,
     name: String(data.name ?? ''),
     age: typeof data.age === 'number' ? data.age : null,
     sex: (data.sex as 'male' | 'female') ?? 'male',
-    ward: String(data.ward ?? DEFAULT_WARDS[0]),
+    ward: normalizedWard,
+    ...(rawBedOrRoom ? { bedOrRoom: rawBedOrRoom } : {}),
     admissionType: (data.admissionType as AdmissionType) ?? 'primary',
     followUpType: String(data.followUpType ?? ''),
     admissionDate: String(data.admissionDate ?? getCairoDateString()),
@@ -311,8 +318,12 @@ export async function createPatient(
   actorName: string
 ): Promise<string> {
   const db = requireDb();
+  const normalizedWard = normalizeWardName(input.ward) || DEFAULT_WARDS[0];
+  const cleanedBedOrRoom = input.bedOrRoom ? input.bedOrRoom.trim() : '';
   const ref = await addDoc(collection(db, 'patients'), {
     ...input,
+    ward: normalizedWard,
+    bedOrRoom: cleanedBedOrRoom,
     status: 'active',
     ultrasoundNotes: [],
     otherRadiologyNotes: [],
@@ -332,8 +343,15 @@ export async function updatePatientHeader(
 ): Promise<void> {
   const db = requireDb();
   const { id: _ignore, ...rest } = patch as Partial<Patient> & { id?: string };
+  const payload: Record<string, unknown> = { ...rest };
+  if (typeof rest.ward === 'string') {
+    payload.ward = normalizeWardName(rest.ward) || DEFAULT_WARDS[0];
+  }
+  if (rest.bedOrRoom !== undefined) {
+    payload.bedOrRoom = rest.bedOrRoom ? rest.bedOrRoom.trim() : '';
+  }
   await updateDoc(doc(db, 'patients', patientId), {
-    ...rest,
+    ...payload,
     updatedBy: actorName,
     updatedAt: serverTimestamp()
   });
@@ -374,12 +392,15 @@ export async function archivePatient(
 export async function restoreArchivedPatient(
   patientId: string,
   ward: string,
-  actorName: string
+  actorName: string,
+  bedOrRoom?: string
 ): Promise<void> {
   const db = requireDb();
+  const normalizedWard = normalizeWardName(ward) || DEFAULT_WARDS[0];
   await updateDoc(doc(db, 'patients', patientId), {
     status: 'active',
-    ward,
+    ward: normalizedWard,
+    ...(bedOrRoom !== undefined ? { bedOrRoom: bedOrRoom.trim() } : {}),
     updatedBy: actorName,
     updatedAt: serverTimestamp()
   });
@@ -653,6 +674,7 @@ export async function addLabRecord(
       if (parsed !== null) latestLabs[key] = parsed;
     };
     mapNumeric('cr', input.cr);
+    mapNumeric('urea', input.urea);
     mapNumeric('k', input.k);
     mapNumeric('na', input.na);
     mapNumeric('hb', input.hb);
@@ -863,6 +885,7 @@ export async function convertConsultToPatient(
   consult: ConsultRecord,
   options: {
     ward: string;
+    bedOrRoom?: string;
     admissionType: AdmissionType;
     followUpType: string;
   },
@@ -873,6 +896,8 @@ export async function convertConsultToPatient(
   const patientRef = doc(collection(db, 'patients'));
   const consultRef = doc(db, 'consults', consult.id);
   const todayYmd = getCairoDateString();
+  const normalizedWard = normalizeWardName(options.ward) || DEFAULT_WARDS[0];
+  const cleanedBedOrRoom = options.bedOrRoom ? options.bedOrRoom.trim() : '';
 
   // Build latestLabs snapshot if numeric values were recorded on consult
   const latestLabs: Record<string, number | string> = {};
@@ -899,7 +924,8 @@ export async function convertConsultToPatient(
     name: consult.patientName,
     age: consult.age,
     sex: consult.sex,
-    ward: options.ward,
+    ward: normalizedWard,
+    bedOrRoom: cleanedBedOrRoom,
     admissionType: options.admissionType,
     followUpType: options.followUpType.trim() || (consult.consultType === 'er' ? 'متابعة بعد عرض الاستقبال' : `عرض من ${consult.referringDepartment || 'قسم آخر'}`),
     admissionDate: todayYmd,
@@ -956,7 +982,7 @@ export async function convertConsultToPatient(
   batch.update(consultRef, {
     status: 'converted',
     convertedPatientId: patientRef.id,
-    convertedWard: options.ward,
+    convertedWard: normalizedWard,
     convertedAdmissionType: options.admissionType,
     resolvedAt: serverTimestamp(),
     resolvedBy: actorName,
@@ -1007,6 +1033,21 @@ export async function fetchConsultsForMonth(yearMonth: string): Promise<ConsultR
   const snap = await getDocs(q);
   const list = snap.docs.map((d) => mapConsultDoc(d.id, d.data()));
   list.sort((a, b) => b.shiftDate.localeCompare(a.shiftDate));
+  return list;
+}
+
+export async function fetchPatientsForMonth(yearMonth: string): Promise<Patient[]> {
+  const db = requireDb();
+  const start = `${yearMonth}-01`;
+  const end = `${yearMonth}-31`;
+  const q = query(
+    collection(db, 'patients'),
+    where('admissionDate', '>=', start),
+    where('admissionDate', '<=', end)
+  );
+  const snap = await getDocs(q);
+  const list = snap.docs.map((d) => mapPatientDoc(d.id, d.data()));
+  list.sort((a, b) => b.admissionDate.localeCompare(a.admissionDate));
   return list;
 }
 

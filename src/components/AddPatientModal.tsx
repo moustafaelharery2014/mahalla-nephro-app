@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Modal } from './Modal';
+import { WardSelector } from './WardSelector';
 import { AdmissionType, PatientOrigin, PatientSex } from '../types';
 import { ADMISSION_TYPE_META, ORIGIN_META } from '../utils/constants';
 import { getCairoDateString } from '../utils/cairoTime';
 import { normalizeNumericInput, parseNumericValue } from '../utils/numeric';
+import { CUSTOM_WARD_VALUE, resolveWardSelection } from '../utils/wards';
 import { createPatient } from '../services/firestoreService';
 import { useAuth } from '../contexts/AuthContext';
 import { useDepartment } from '../contexts/DepartmentContext';
@@ -16,13 +18,15 @@ interface AddPatientModalProps {
 
 export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose }) => {
   const { profile } = useAuth();
-  const { wards } = useDepartment();
+  const { availableWards } = useDepartment();
   const navigate = useNavigate();
 
   const [name, setName] = useState('');
   const [age, setAge] = useState('');
   const [sex, setSex] = useState<PatientSex>('male');
-  const [ward, setWard] = useState(wards[0] ?? 'الداخلي');
+  const [selectedWardOption, setSelectedWardOption] = useState(availableWards[0] ?? 'الداخلي');
+  const [customWard, setCustomWard] = useState('');
+  const [bedOrRoom, setBedOrRoom] = useState('');
   const [admissionType, setAdmissionType] = useState<AdmissionType>('primary');
   const [followUpType, setFollowUpType] = useState('');
   const [admissionDate, setAdmissionDate] = useState(() => getCairoDateString());
@@ -40,11 +44,23 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (
+      selectedWardOption !== CUSTOM_WARD_VALUE &&
+      availableWards.length > 0 &&
+      !availableWards.includes(selectedWardOption)
+    ) {
+      setSelectedWardOption(availableWards[0]);
+    }
+  }, [availableWards, selectedWardOption]);
+
   const resetForm = () => {
     setName('');
     setAge('');
     setSex('male');
-    setWard(wards[0] ?? 'الداخلي');
+    setSelectedWardOption(availableWards[0] ?? 'الداخلي');
+    setCustomWard('');
+    setBedOrRoom('');
     setAdmissionType('primary');
     setFollowUpType('');
     setAdmissionDate(getCairoDateString());
@@ -70,6 +86,12 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
       return;
     }
 
+    const resolvedWard = resolveWardSelection(selectedWardOption, customWard);
+    if (!resolvedWard) {
+      setError('يرجى كتابة اسم القسم / المكان.');
+      return;
+    }
+
     const parsedAge = parseNumericValue(age);
     if (age.trim() && (parsedAge === null || parsedAge < 0 || parsedAge > 130)) {
       setError('يرجى إدخال عمر صحيح.');
@@ -84,7 +106,8 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
           name: name.trim(),
           age: parsedAge,
           sex,
-          ward,
+          ward: resolvedWard,
+          bedOrRoom: bedOrRoom.trim(),
           admissionType,
           followUpType: followUpType.trim(),
           admissionDate: admissionDate || getCairoDateString(),
@@ -169,37 +192,42 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-              القسم / العناية (Ward / ICU)
-            </label>
-            <select
-              value={ward}
-              onChange={(e) => setWard(e.target.value)}
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-brand-500"
-            >
-              {wards.map((w) => (
-                <option key={w} value={w}>
-                  {w}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-              نوع الحجز / المتابعة
-            </label>
-            <select
-              value={admissionType}
-              onChange={(e) => setAdmissionType(e.target.value as AdmissionType)}
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-brand-500"
-            >
-              {(Object.keys(ADMISSION_TYPE_META) as AdmissionType[]).map((key) => (
-                <option key={key} value={key}>
-                  {ADMISSION_TYPE_META[key].label}
-                </option>
-              ))}
-            </select>
+          <WardSelector
+            options={availableWards}
+            selectedOption={selectedWardOption}
+            customWard={customWard}
+            onSelectedOptionChange={setSelectedWardOption}
+            onCustomWardChange={setCustomWard}
+          />
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                تفاصيل الغرفة / السرير — اختياري
+              </label>
+              <input
+                type="text"
+                value={bedOrRoom}
+                onChange={(e) => setBedOrRoom(e.target.value)}
+                placeholder="مثال: غرفة 3 — سرير 2 / سرير عناية 5"
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-brand-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                نوع الحجز / المتابعة
+              </label>
+              <select
+                value={admissionType}
+                onChange={(e) => setAdmissionType(e.target.value as AdmissionType)}
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-brand-500"
+              >
+                {(Object.keys(ADMISSION_TYPE_META) as AdmissionType[]).map((key) => (
+                  <option key={key} value={key}>
+                    {ADMISSION_TYPE_META[key].label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         </div>
 
