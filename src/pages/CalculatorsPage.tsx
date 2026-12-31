@@ -9,19 +9,24 @@ import {
   Calculator,
   CheckCircle2,
   Droplets,
+  FlaskConical,
   Gauge,
   Info,
   RotateCcw,
+  Sparkles,
   UserCheck
 } from 'lucide-react';
 import { calculateEgfrCkdEpi2021 } from '../calculators/egfr';
 import { analyzeAbg } from '../calculators/abg';
 import { AmpouleSizeMl, calculateBicarbDeficit } from '../calculators/bicarb';
 import { calculateKtvUrr, KtvAdequacyStatus } from '../calculators/ktv';
+import { calculateSerumOsmolality } from '../calculators/osmolality';
+import { calculateCorrectedSodium } from '../calculators/correctedNa';
 import { CalculatorPrefill, PatientSex } from '../types';
 import { normalizeNumericInput, parseNumericValue } from '../utils/numeric';
+import { UnitInput } from '../components/UnitInput';
 
-type CalcTab = 'egfr' | 'abg' | 'bicarb' | 'ktv';
+type CalcTab = 'egfr' | 'abg' | 'bicarb' | 'ktv' | 'osmolality' | 'corrected_na';
 
 export const CalculatorsPage: React.FC = () => {
   const location = useLocation();
@@ -54,20 +59,41 @@ export const CalculatorsPage: React.FC = () => {
   const [ufLiters, setUfLiters] = useState('');
   const [postWeightKg, setPostWeightKg] = useState('');
 
+  // Serum Osmolality state (Serum Urea mg/dL)
+  const [osmNa, setOsmNa] = useState(prefill?.na ?? '');
+  const [osmUrea, setOsmUrea] = useState(prefill?.urea ?? '');
+  const [osmGlucose, setOsmGlucose] = useState(prefill?.rbs ?? '');
+  const [measuredOsm, setMeasuredOsm] = useState('');
+
+  // Corrected Sodium state
+  const [corrNaMeasured, setCorrNaMeasured] = useState(prefill?.na ?? '');
+  const [corrNaGlucose, setCorrNaGlucose] = useState(prefill?.rbs ?? '');
+
   useEffect(() => {
     if (!prefill) return;
     if (prefill.defaultTab) setActiveTab(prefill.defaultTab);
     if (prefill.age) setAge(prefill.age);
     if (prefill.sex) setSex(prefill.sex);
     if (prefill.cr) setScr(prefill.cr);
-    if (prefill.urea) setPreUrea(prefill.urea);
+    if (prefill.urea) {
+      setPreUrea(prefill.urea);
+      setOsmUrea(prefill.urea);
+    }
+    if (prefill.rbs) {
+      setOsmGlucose(prefill.rbs);
+      setCorrNaGlucose(prefill.rbs);
+    }
     if (prefill.ph) setPh(prefill.ph);
     if (prefill.pco2) setPco2(prefill.pco2);
     if (prefill.hco3) {
       setHco3(prefill.hco3);
       setCurrentHco3(prefill.hco3);
     }
-    if (prefill.na) setNa(prefill.na);
+    if (prefill.na) {
+      setNa(prefill.na);
+      setOsmNa(prefill.na);
+      setCorrNaMeasured(prefill.na);
+    }
   }, [prefill]);
 
   const egfrOutcome = useMemo(() => {
@@ -121,6 +147,24 @@ export const CalculatorsPage: React.FC = () => {
     });
   }, [preUrea, postUrea, sessionHours, ufLiters, postWeightKg]);
 
+  const osmolalityOutcome = useMemo(() => {
+    if (!osmNa || !osmUrea || !osmGlucose) return null;
+    return calculateSerumOsmolality({
+      na: osmNa,
+      urea: osmUrea,
+      glucose: osmGlucose,
+      measuredOsm
+    });
+  }, [osmNa, osmUrea, osmGlucose, measuredOsm]);
+
+  const correctedNaOutcome = useMemo(() => {
+    if (!corrNaMeasured || !corrNaGlucose) return null;
+    return calculateCorrectedSodium({
+      measuredNa: corrNaMeasured,
+      glucose: corrNaGlucose
+    });
+  }, [corrNaMeasured, corrNaGlucose]);
+
   const tabs: { id: CalcTab; label: string; sub: string; icon: React.ReactNode }[] = [
     {
       id: 'egfr',
@@ -145,6 +189,18 @@ export const CalculatorsPage: React.FC = () => {
       label: 'Kt/V & URR',
       sub: 'كفاءة الغسيل الكلوي',
       icon: <Gauge className="w-4 h-4 shrink-0" />
+    },
+    {
+      id: 'osmolality',
+      label: 'Serum Osmolality',
+      sub: 'الأسموزية و Osmolar Gap',
+      icon: <FlaskConical className="w-4 h-4 shrink-0" />
+    },
+    {
+      id: 'corrected_na',
+      label: 'Corrected Sodium',
+      sub: 'تصحيح الصوديوم مع السكر',
+      icon: <Sparkles className="w-4 h-4 shrink-0" />
     }
   ];
 
@@ -185,8 +241,8 @@ export const CalculatorsPage: React.FC = () => {
         )}
       </div>
 
-      {/* Animated 4-Tab Bar (2x2 on mobile, 4-across on tablet/desktop to prevent clipping) */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1.5 rounded-2xl bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+      {/* Animated 2 x 3 Tab Bar */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
         {tabs.map((tab) => {
           const active = activeTab === tab.id;
           return (
@@ -1188,6 +1244,356 @@ export const CalculatorsPage: React.FC = () => {
                 ).
               </div>
             </div>
+          </div>
+        </motion.div>
+      )}
+
+      {/* Tab 5: Serum Osmolality (Using Serum Urea mg/dL, NOT BUN) */}
+      {activeTab === 'osmolality' && (
+        <motion.div
+          key="osmolality"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="space-y-4"
+        >
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-soft space-y-5">
+            <div className="flex flex-wrap items-start sm:items-center justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2
+                    dir="ltr"
+                    className="ltr-field text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-snug"
+                  >
+                    Serum Osmolality
+                  </h2>
+                  <span
+                    dir="ltr"
+                    className="ltr-field inline-flex items-center px-2.5 py-0.5 rounded-lg bg-brand-50 dark:bg-brand-950/60 border border-brand-200/80 dark:border-brand-800/80 text-[11px] font-bold text-brand-800 dark:text-brand-300"
+                  >
+                    Serum Urea (mg/dL) • Tonicity &amp; Osmolar Gap
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  حساب الأسموزية المحسوبة والأسموزية الفعالة (
+                  <span dir="ltr" className="ltr-field font-semibold">
+                    Tonicity
+                  </span>
+                  ) والفجوة الأسموزية باستخدام اليوريا بالدم (وليس BUN)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setOsmNa('');
+                  setOsmUrea('');
+                  setOsmGlucose('');
+                  setMeasuredOsm('');
+                }}
+                className="shrink-0 inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-brand-700 dark:hover:text-brand-400 transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                مسح
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              <UnitInput
+                label="Na"
+                subLabel="الصوديوم"
+                unit="mEq/L"
+                placeholder="e.g. 140"
+                inputMode="decimal"
+                value={osmNa}
+                onChange={(val) => setOsmNa(normalizeNumericInput(val))}
+              />
+              <UnitInput
+                label="Serum Urea"
+                subLabel="اليوريا (وليس BUN)"
+                unit="mg/dL"
+                placeholder="e.g. 60"
+                inputMode="decimal"
+                value={osmUrea}
+                onChange={(val) => setOsmUrea(normalizeNumericInput(val))}
+              />
+              <UnitInput
+                label="Random Glucose"
+                subLabel="السكر العشوائي"
+                unit="mg/dL"
+                placeholder="e.g. 180"
+                inputMode="decimal"
+                value={osmGlucose}
+                onChange={(val) => setOsmGlucose(normalizeNumericInput(val))}
+              />
+              <UnitInput
+                label="Measured Osmolality"
+                subLabel="الأسموزية المقاسة (اختياري)"
+                unit="mOsm/kg"
+                placeholder="e.g. 310"
+                inputMode="decimal"
+                value={measuredOsm}
+                onChange={(val) => setMeasuredOsm(normalizeNumericInput(val))}
+              />
+            </div>
+
+            {osmolalityOutcome?.error && (
+              <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 p-3 text-sm text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                {osmolalityOutcome.error}
+              </div>
+            )}
+
+            {osmolalityOutcome?.result && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                  {/* Calculated Osmolality */}
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-4 space-y-2.5">
+                    <div dir="ltr" className="ltr-field text-xs font-bold text-slate-500 dark:text-slate-400">
+                      Calculated Osmolality
+                    </div>
+                    <div dir="ltr" className="ltr-num text-3xl font-extrabold text-brand-700 dark:text-brand-400">
+                      {osmolalityOutcome.result.calculatedOsm.toFixed(1)}{' '}
+                      <span className="text-xs font-semibold text-slate-400">mOsm/kg</span>
+                    </div>
+                    <div
+                      className={`inline-flex items-center px-3 py-1 rounded-xl border text-xs font-bold ${
+                        osmolalityOutcome.result.calcStatus === 'normal'
+                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                          : osmolalityOutcome.result.calcStatus === 'low'
+                          ? 'bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800'
+                          : 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-800'
+                      }`}
+                    >
+                      {osmolalityOutcome.result.calcBadgeAr}
+                    </div>
+                  </div>
+
+                  {/* Effective Osmolality (Tonicity) */}
+                  <div
+                    className={`rounded-2xl border p-4 space-y-2.5 ${
+                      osmolalityOutcome.result.tonicityLevel === 'hhs'
+                        ? 'border-2 border-rose-400 dark:border-rose-700 bg-rose-50/70 dark:bg-rose-950/40'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70'
+                    }`}
+                  >
+                    <div dir="ltr" className="ltr-field text-xs font-bold text-slate-500 dark:text-slate-400">
+                      Effective Osmolality (Tonicity)
+                    </div>
+                    <div dir="ltr" className="ltr-num text-3xl font-extrabold text-slate-900 dark:text-white">
+                      {osmolalityOutcome.result.effectiveOsm.toFixed(1)}{' '}
+                      <span className="text-xs font-semibold text-slate-400">mOsm/kg</span>
+                    </div>
+                    <div
+                      className={`inline-flex items-center px-3 py-1 rounded-xl border text-xs font-bold ${
+                        osmolalityOutcome.result.tonicityLevel === 'hhs'
+                          ? 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/70 dark:text-rose-200 dark:border-rose-700'
+                          : osmolalityOutcome.result.tonicityLevel === 'elevated'
+                          ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-800'
+                          : osmolalityOutcome.result.tonicityLevel === 'normal'
+                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                          : 'bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800'
+                      }`}
+                    >
+                      {osmolalityOutcome.result.tonicityBadgeAr}
+                    </div>
+                  </div>
+
+                  {/* Osmolar Gap (when measured is entered) */}
+                  {osmolalityOutcome.result.osmolarGap !== undefined && (
+                    <div
+                      className={`rounded-2xl border p-4 space-y-2.5 ${
+                        osmolalityOutcome.result.osmolarGapElevated
+                          ? 'border-2 border-rose-400 dark:border-rose-700 bg-rose-50/70 dark:bg-rose-950/40'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70'
+                      }`}
+                    >
+                      <div dir="ltr" className="ltr-field text-xs font-bold text-slate-500 dark:text-slate-400">
+                        Osmolar Gap (Measured − Calc)
+                      </div>
+                      <div dir="ltr" className="ltr-num text-3xl font-extrabold text-slate-900 dark:text-white">
+                        {osmolalityOutcome.result.osmolarGap.toFixed(1)}{' '}
+                        <span className="text-xs font-semibold text-slate-400">mOsm/kg</span>
+                      </div>
+                      <div
+                        className={`inline-flex items-center px-3 py-1 rounded-xl border text-xs font-bold ${
+                          osmolalityOutcome.result.osmolarGapElevated
+                            ? 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/70 dark:text-rose-200 dark:border-rose-700'
+                            : 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                        }`}
+                      >
+                        {osmolalityOutcome.result.osmolarGapBadgeAr}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div
+                  dir="ltr"
+                  className="ltr-field text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950 rounded-xl px-3.5 py-2 border border-slate-200 dark:border-slate-800 overflow-x-auto"
+                >
+                  Calculated Osm = {osmolalityOutcome.result.formulaDisplay}
+                </div>
+              </div>
+            )}
+          </div>
+        </motion.div>
+      )}
+
+      {/* Tab 6: Corrected Sodium (Hyperglycemia) */}
+      {activeTab === 'corrected_na' && (
+        <motion.div
+          key="corrected_na"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="space-y-4"
+        >
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-soft space-y-5">
+            <div className="flex flex-wrap items-start sm:items-center justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2
+                    dir="ltr"
+                    className="ltr-field text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-snug"
+                  >
+                    Corrected Sodium
+                  </h2>
+                  <span
+                    dir="ltr"
+                    className="ltr-field inline-flex items-center px-2.5 py-0.5 rounded-lg bg-brand-50 dark:bg-brand-950/60 border border-brand-200/80 dark:border-brand-800/80 text-[11px] font-bold text-brand-800 dark:text-brand-300"
+                  >
+                    Hyperglycemia • Katz (1.6) / Hillier (2.4)
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  تصحيح مستوى الصوديوم الظاهري في حالات ارتفاع السكر بالدم (
+                  <span dir="ltr" className="ltr-field font-semibold">
+                    DKA / HHS
+                  </span>
+                  )
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCorrNaMeasured('');
+                  setCorrNaGlucose('');
+                }}
+                className="shrink-0 inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-brand-700 dark:hover:text-brand-400 transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                مسح
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <UnitInput
+                label="Measured Na"
+                subLabel="الصوديوم المقاس"
+                unit="mEq/L"
+                placeholder="e.g. 128"
+                inputMode="decimal"
+                value={corrNaMeasured}
+                onChange={(val) => setCorrNaMeasured(normalizeNumericInput(val))}
+              />
+              <UnitInput
+                label="Glucose"
+                subLabel="السكر بالدم"
+                unit="mg/dL"
+                placeholder="e.g. 520"
+                inputMode="decimal"
+                value={corrNaGlucose}
+                onChange={(val) => setCorrNaGlucose(normalizeNumericInput(val))}
+              />
+            </div>
+
+            {correctedNaOutcome?.error && (
+              <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 p-3 text-sm text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                {correctedNaOutcome.error}
+              </div>
+            )}
+
+            {correctedNaOutcome?.result && (
+              <div className="space-y-3">
+                {correctedNaOutcome.result.noCorrectionNeeded ? (
+                  <div className="rounded-2xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-4 flex items-start gap-3">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <div className="text-sm sm:text-base font-extrabold text-emerald-900 dark:text-emerald-200">
+                        {correctedNaOutcome.result.noteAr}
+                      </div>
+                      <div dir="ltr" className="ltr-num text-xl font-extrabold text-emerald-800 dark:text-emerald-300">
+                        Corrected Na = {correctedNaOutcome.result.katzCorrectedNa.toFixed(1)} mEq/L
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div
+                      className={`grid grid-cols-1 ${
+                        correctedNaOutcome.result.hillierCorrectedNa !== undefined
+                          ? 'sm:grid-cols-2'
+                          : ''
+                      } gap-3.5`}
+                    >
+                      {/* Katz Formula (1.6) */}
+                      <div className="rounded-2xl border-2 border-brand-600/40 dark:border-brand-500/40 bg-brand-50/70 dark:bg-brand-950/40 p-4 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span dir="ltr" className="ltr-field text-xs font-extrabold text-brand-800 dark:text-brand-300">
+                            Katz Formula (Factor 1.6)
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-brand-700 text-white">
+                            القياسي
+                          </span>
+                        </div>
+                        <div dir="ltr" className="ltr-num text-3xl sm:text-4xl font-extrabold text-brand-800 dark:text-brand-200">
+                          {correctedNaOutcome.result.katzCorrectedNa.toFixed(1)}{' '}
+                          <span className="text-sm font-bold opacity-75">mEq/L</span>
+                        </div>
+                        <div
+                          dir="ltr"
+                          className="ltr-field text-[11px] text-slate-600 dark:text-slate-300 bg-white/80 dark:bg-slate-900/70 rounded-lg px-2.5 py-1.5 border border-brand-200/70 dark:border-brand-800/60 overflow-x-auto"
+                        >
+                          {correctedNaOutcome.result.katzFormulaDisplay}
+                        </div>
+                      </div>
+
+                      {/* Hillier Formula (2.4) when Glucose > 400 mg/dL */}
+                      {correctedNaOutcome.result.hillierCorrectedNa !== undefined && (
+                        <div className="rounded-2xl border-2 border-amber-400/70 dark:border-amber-700 bg-amber-50/80 dark:bg-amber-950/40 p-4 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span dir="ltr" className="ltr-field text-xs font-extrabold text-amber-900 dark:text-amber-300">
+                              Hillier Formula (Factor 2.4)
+                            </span>
+                            <span dir="ltr" className="ltr-field px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-600 text-white">
+                              Glucose &gt; 400
+                            </span>
+                          </div>
+                          <div dir="ltr" className="ltr-num text-3xl sm:text-4xl font-extrabold text-amber-900 dark:text-amber-200">
+                            {correctedNaOutcome.result.hillierCorrectedNa.toFixed(1)}{' '}
+                            <span className="text-sm font-bold opacity-75">mEq/L</span>
+                          </div>
+                          {correctedNaOutcome.result.hillierFormulaDisplay && (
+                            <div
+                              dir="ltr"
+                              className="ltr-field text-[11px] text-amber-900/80 dark:text-amber-200/80 bg-white/80 dark:bg-slate-900/70 rounded-lg px-2.5 py-1.5 border border-amber-200 dark:border-amber-800/60 overflow-x-auto"
+                            >
+                              {correctedNaOutcome.result.hillierFormulaDisplay}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-2xl border border-sky-200 dark:border-sky-800/80 bg-sky-50 dark:bg-sky-950/40 p-3.5 flex items-start gap-2.5">
+                      <Info className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+                      <p className="text-xs sm:text-sm text-sky-900 dark:text-sky-200 leading-relaxed">
+                        {correctedNaOutcome.result.noteAr}
+                      </p>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         </motion.div>
       )}

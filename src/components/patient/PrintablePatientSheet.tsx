@@ -2,6 +2,12 @@ import React from 'react';
 import { DrugRecord, HdSession, LabRecord, Patient, ProgressNote } from '../../types';
 import { ADMISSION_TYPE_META, ORIGIN_META } from '../../utils/constants';
 import { formatDateArabic, getCairoDateTimeLocal } from '../../utils/cairoTime';
+import { formatVitalDisplay, formatVitalWithUnit } from '../../utils/vitals';
+import {
+  formatHdAnticoagulation,
+  formatHdDurationAndUf,
+  formatHdVascularAccess
+} from '../../utils/hdFormat';
 import { KidneyEmblem } from '../KidneyEmblem';
 
 interface Props {
@@ -27,7 +33,7 @@ export const PrintablePatientSheet: React.FC<Props> = ({
   const urinalysisLabs = labs.filter((l) => l.recordType === 'urinalysis');
   const cultureLabs = labs.filter((l) => l.recordType === 'culture');
   const activeDrugs = drugs.filter((d) => d.status === 'active');
-  const stoppedDrugs = drugs.filter((d) => d.status === 'stopped');
+  const historyDrugs = drugs.filter((d) => d.status === 'adjusted' || d.status === 'stopped');
 
   return (
     <div className="print-only text-slate-900 bg-white text-[12px] leading-relaxed" dir="rtl">
@@ -49,14 +55,19 @@ export const PrintablePatientSheet: React.FC<Props> = ({
             تاريخ الطباعة:{' '}
             <span className="ltr-num font-bold">{getCairoDateTimeLocal().replace('T', ' ')}</span>
           </div>
-          <div>الحالة: {patient.status === 'archived' ? `مؤرشف (${patient.archiveOutcome ?? ''})` : 'نشط بالقسم'}</div>
+          <div>
+            الحالة:{' '}
+            {patient.status === 'archived'
+              ? `مؤرشف (${patient.archiveOutcome ?? ''})`
+              : 'نشط بالقسم'}
+          </div>
         </div>
       </div>
 
       {/* SECTION 1: Demographics & Initial Assessment */}
       <section className="mb-5 print-break-avoid">
         <h2 className="text-sm font-extrabold bg-teal-50 border border-teal-300 text-teal-900 px-3 py-1.5 mb-2">
-          1. البيانات الأساسية والتقييم المبدئي (Demographics & Initial Assessment)
+          1. البيانات الأساسية والتقييم المبدئي (Demographics &amp; Initial Assessment)
         </h2>
         <table className="w-full border-collapse border border-slate-300 mb-2">
           <tbody>
@@ -119,7 +130,7 @@ export const PrintablePatientSheet: React.FC<Props> = ({
 
         <div className="grid grid-cols-2 gap-2 mb-2">
           <div className="border border-slate-300 p-2">
-            <div className="font-bold text-slate-700 mb-0.5">Complaint & HPI:</div>
+            <div className="font-bold text-slate-700 mb-0.5">Complaint &amp; HPI:</div>
             <div className="whitespace-pre-wrap">{patient.complaintHpi || '—'}</div>
           </div>
           <div className="border border-slate-300 p-2">
@@ -129,9 +140,14 @@ export const PrintablePatientSheet: React.FC<Props> = ({
         </div>
 
         <div className="border border-slate-300 p-2 mb-2 ltr-field text-[11px]">
-          <strong>Initial Vitals:</strong> BP: {patient.initialVitals.bp || '—'} | HR:{' '}
-          {patient.initialVitals.hr || '—'} | Temp: {patient.initialVitals.temp || '—'} | RR:{' '}
-          {patient.initialVitals.rr || '—'} | SpO2: {patient.initialVitals.o2Sat || '—'}
+          <strong>Initial Vitals:</strong> BP: {formatVitalDisplay('bp', patient.initialVitals.bp)}{' '}
+          | HR: {formatVitalDisplay('hr', patient.initialVitals.hr)} | SpO2:{' '}
+          {formatVitalDisplay('o2Sat', patient.initialVitals.o2Sat)} | Temp:{' '}
+          {formatVitalDisplay('temp', patient.initialVitals.temp)} | RR:{' '}
+          {formatVitalDisplay('rr', patient.initialVitals.rr)}
+          {patient.initialVitals.rbs
+            ? ` | RBS: ${formatVitalDisplay('rbs', patient.initialVitals.rbs)}`
+            : ''}
         </div>
 
         <div className="grid grid-cols-2 gap-2">
@@ -157,36 +173,61 @@ export const PrintablePatientSheet: React.FC<Props> = ({
           <table className="w-full border-collapse border border-slate-300">
             <thead>
               <tr className="bg-slate-100">
-                <th className="border border-slate-300 px-2 py-1 text-right w-28">التاريخ / الطبيب</th>
+                <th className="border border-slate-300 px-2 py-1 text-right w-28">
+                  التاريخ / الطبيب
+                </th>
                 <th className="border border-slate-300 px-2 py-1 text-right">التقييم والحالة</th>
                 <th className="border border-slate-300 px-2 py-1 text-right">الخطة والتعديلات</th>
               </tr>
             </thead>
             <tbody>
-              {progressNotes.map((n) => (
-                <tr key={n.id} className="print-break-avoid">
-                  <td className="border border-slate-300 px-2 py-1.5 align-top">
-                    <div className="ltr-num font-bold">{n.dateTime.replace('T', ' ')}</div>
-                    <div className="text-[10px] text-slate-600">{n.updatedBy}</div>
-                  </td>
-                  <td className="border border-slate-300 px-2 py-1.5 align-top">
-                    <div className="ltr-field text-[10px] font-semibold text-teal-900 mb-1">
-                      {[
-                        n.volumeStatus && `Vol: ${n.volumeStatus}`,
-                        n.urineOutput && `UOP: ${n.urineOutput}`,
-                        n.vascularAccess && n.vascularAccess !== 'None' && `Access: ${n.vascularAccess}`,
-                        ...n.quickFlags
-                      ]
-                        .filter(Boolean)
-                        .join(' | ')}
-                    </div>
-                    <div className="whitespace-pre-wrap">{n.assessment || '—'}</div>
-                  </td>
-                  <td className="border border-slate-300 px-2 py-1.5 align-top whitespace-pre-wrap">
-                    {n.plan || '—'}
-                  </td>
-                </tr>
-              ))}
+              {progressNotes.map((n) => {
+                const vitalsParts = n.vitals
+                  ? [
+                      n.vitals.bp && `BP ${formatVitalWithUnit('bp', n.vitals.bp)}`,
+                      n.vitals.hr && `HR ${formatVitalWithUnit('hr', n.vitals.hr)}`,
+                      n.vitals.o2Sat && `SpO2 ${formatVitalWithUnit('o2Sat', n.vitals.o2Sat)}`,
+                      n.vitals.temp && `Temp ${formatVitalWithUnit('temp', n.vitals.temp)}`,
+                      n.vitals.rr && `RR ${formatVitalWithUnit('rr', n.vitals.rr)}`,
+                      n.vitals.rbs && `RBS ${formatVitalWithUnit('rbs', n.vitals.rbs)}`,
+                      n.vitals.uopMl && `UOP/24h ${formatVitalWithUnit('uopMl', n.vitals.uopMl)}`,
+                      n.vitals.intakeMl &&
+                        `Intake ${formatVitalWithUnit('intakeMl', n.vitals.intakeMl)}`
+                    ].filter(Boolean)
+                  : [];
+
+                return (
+                  <tr key={n.id} className="print-break-avoid">
+                    <td className="border border-slate-300 px-2 py-1.5 align-top">
+                      <div className="ltr-num font-bold">{n.dateTime.replace('T', ' ')}</div>
+                      <div className="text-[10px] text-slate-600">{n.updatedBy}</div>
+                    </td>
+                    <td className="border border-slate-300 px-2 py-1.5 align-top">
+                      {vitalsParts.length > 0 && (
+                        <div className="ltr-field text-[10px] font-bold text-slate-800 mb-1">
+                          {vitalsParts.join(' | ')}
+                        </div>
+                      )}
+                      <div className="ltr-field text-[10px] font-semibold text-teal-900 mb-1">
+                        {[
+                          n.volumeStatus && `Vol: ${n.volumeStatus}`,
+                          n.urineOutput && `UOP: ${n.urineOutput}`,
+                          n.vascularAccess &&
+                            n.vascularAccess !== 'None' &&
+                            `Access: ${n.vascularAccess}`,
+                          ...n.quickFlags
+                        ]
+                          .filter(Boolean)
+                          .join(' | ')}
+                      </div>
+                      <div className="whitespace-pre-wrap">{n.assessment || '—'}</div>
+                    </td>
+                    <td className="border border-slate-300 px-2 py-1.5 align-top whitespace-pre-wrap">
+                      {n.plan || '—'}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
@@ -195,7 +236,7 @@ export const PrintablePatientSheet: React.FC<Props> = ({
       {/* SECTION 3: Drug Sheet */}
       <section className="mb-5 print-break-avoid">
         <h2 className="text-sm font-extrabold bg-teal-50 border border-teal-300 text-teal-900 px-3 py-1.5 mb-2">
-          3. شيت الأدوية (Drug Sheet)
+          3. شيت الأدوية (Drug Sheet — Active / Adjusted / D/C)
         </h2>
         {drugs.length === 0 ? (
           <p className="text-slate-500 border border-slate-300 p-2">لا توجد أدوية مسجلة.</p>
@@ -212,25 +253,41 @@ export const PrintablePatientSheet: React.FC<Props> = ({
               </tr>
             </thead>
             <tbody>
-              {[...activeDrugs, ...stoppedDrugs].map((d) => (
-                <tr key={d.id} className={d.status === 'stopped' ? 'text-slate-500' : ''}>
-                  <td className="border border-slate-300 px-2 py-1 font-bold">
-                    {d.status === 'active' ? 'ACTIVE' : 'STOPPED'}
-                  </td>
-                  <td className="border border-slate-300 px-2 py-1 font-bold">{d.name}</td>
-                  <td className="border border-slate-300 px-2 py-1">{d.dose || '—'}</td>
-                  <td className="border border-slate-300 px-2 py-1">
-                    {d.route} {d.frequency}
-                  </td>
-                  <td className="border border-slate-300 px-2 py-1">
-                    {d.startedAt}
-                    {d.stoppedAt ? ` → ${d.stoppedAt}` : ''}
-                  </td>
-                  <td className="border border-slate-300 px-2 py-1" dir="rtl">
-                    {d.notes || '—'}
-                  </td>
-                </tr>
-              ))}
+              {[...activeDrugs, ...historyDrugs].map((d) => {
+                const statusLabel =
+                  d.status === 'active'
+                    ? 'ACTIVE'
+                    : d.status === 'adjusted'
+                    ? 'ADJUSTED'
+                    : 'D/C';
+                const endDate = d.adjustedAt || d.stoppedAt;
+                return (
+                  <tr
+                    key={d.id}
+                    className={d.status !== 'active' ? 'text-slate-500 bg-slate-50/60' : ''}
+                  >
+                    <td className="border border-slate-300 px-2 py-1 font-bold">{statusLabel}</td>
+                    <td
+                      className={`border border-slate-300 px-2 py-1 font-bold ${
+                        d.status === 'stopped' ? 'line-through' : ''
+                      }`}
+                    >
+                      {d.name}
+                    </td>
+                    <td className="border border-slate-300 px-2 py-1">{d.dose || '—'}</td>
+                    <td className="border border-slate-300 px-2 py-1">
+                      {d.route} {d.frequency}
+                    </td>
+                    <td className="border border-slate-300 px-2 py-1">
+                      {d.startedAt}
+                      {endDate ? ` → ${endDate}` : ''}
+                    </td>
+                    <td className="border border-slate-300 px-2 py-1" dir="rtl">
+                      {d.adjustmentNote ? `${d.adjustmentNote}${d.notes ? ` • ${d.notes}` : ''}` : d.notes || '—'}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
@@ -239,7 +296,7 @@ export const PrintablePatientSheet: React.FC<Props> = ({
       {/* SECTION 4: Labs, Cultures, Radiology & Hemodialysis */}
       <section className="mb-4">
         <h2 className="text-sm font-extrabold bg-teal-50 border border-teal-300 text-teal-900 px-3 py-1.5 mb-2">
-          4. المعامل والمزارع والأشعات وجلسات الغسيل (Labs, Radiology & HD)
+          4. المعامل والمزارع والأشعات وجلسات الغسيل (Labs, Radiology &amp; HD)
         </h2>
 
         {panelLabs.length > 0 && (
@@ -250,6 +307,7 @@ export const PrintablePatientSheet: React.FC<Props> = ({
                   <th className="border border-slate-300 px-1.5 py-1">Date</th>
                   <th className="border border-slate-300 px-1.5 py-1">Cr</th>
                   <th className="border border-slate-300 px-1.5 py-1">Urea</th>
+                  <th className="border border-slate-300 px-1.5 py-1">RBS</th>
                   <th className="border border-slate-300 px-1.5 py-1">Na</th>
                   <th className="border border-slate-300 px-1.5 py-1">K</th>
                   <th className="border border-slate-300 px-1.5 py-1">Ca</th>
@@ -270,6 +328,7 @@ export const PrintablePatientSheet: React.FC<Props> = ({
                     <td className="border border-slate-300 px-1.5 py-1 font-bold">{l.date}</td>
                     <td className="border border-slate-300 px-1.5 py-1">{l.cr || '—'}</td>
                     <td className="border border-slate-300 px-1.5 py-1">{l.urea || '—'}</td>
+                    <td className="border border-slate-300 px-1.5 py-1">{l.rbs || '—'}</td>
                     <td className="border border-slate-300 px-1.5 py-1">{l.na || '—'}</td>
                     <td className="border border-slate-300 px-1.5 py-1">{l.k || '—'}</td>
                     <td className="border border-slate-300 px-1.5 py-1">{l.ca || '—'}</td>
@@ -298,9 +357,9 @@ export const PrintablePatientSheet: React.FC<Props> = ({
               ) : (
                 urinalysisLabs.map((u) => (
                   <div key={u.id} className="mb-1 text-[11px]">
-                    <strong className="ltr-num">{u.date}:</strong> Prot: {u.urineProtein || '—'}, RBC:{' '}
-                    {u.urineRbc || '—'}, Pus: {u.urinePus || '—'}, Casts: {u.urineCasts || '—'}{' '}
-                    {u.urineSummary}
+                    <strong className="ltr-num">{u.date}:</strong> Prot: {u.urineProtein || '—'},
+                    RBC: {u.urineRbc || '—'}, Pus: {u.urinePus || '—'}, Casts:{' '}
+                    {u.urineCasts || '—'} {u.urineSummary}
                   </div>
                 ))
               )}
@@ -359,26 +418,55 @@ export const PrintablePatientSheet: React.FC<Props> = ({
         {hdSessions.length > 0 && (
           <div className="print-break-avoid">
             <div className="font-bold mb-1">Hemodialysis Sessions:</div>
-            <table className="w-full border-collapse border border-slate-300">
+            <table className="w-full border-collapse border border-slate-300 text-[11px]">
               <thead>
                 <tr className="bg-slate-100">
                   <th className="border border-slate-300 px-2 py-1 text-right">Date</th>
-                  <th className="border border-slate-300 px-2 py-1 text-right">Duration</th>
-                  <th className="border border-slate-300 px-2 py-1 text-right">UF</th>
+                  <th className="border border-slate-300 px-2 py-1 text-right">
+                    Duration / Iso-UF &amp; UF
+                  </th>
+                  <th className="border border-slate-300 px-2 py-1 text-right">
+                    Access / Anticoagulation
+                  </th>
                   <th className="border border-slate-300 px-2 py-1 text-right">Remarks</th>
                   <th className="border border-slate-300 px-2 py-1 text-right">Doctor</th>
                 </tr>
               </thead>
               <tbody>
-                {hdSessions.map((s) => (
-                  <tr key={s.id}>
-                    <td className="border border-slate-300 px-2 py-1 ltr-num">{s.date}</td>
-                    <td className="border border-slate-300 px-2 py-1 ltr-field">{s.duration || '—'}</td>
-                    <td className="border border-slate-300 px-2 py-1 ltr-field">{s.uf || '—'}</td>
-                    <td className="border border-slate-300 px-2 py-1">{s.remarks || '—'}</td>
-                    <td className="border border-slate-300 px-2 py-1">{s.updatedBy}</td>
-                  </tr>
-                ))}
+                {hdSessions.map((s) => {
+                  const formatted = formatHdDurationAndUf(s);
+                  const access = formatHdVascularAccess(s);
+                  const anticoag = formatHdAnticoagulation(s);
+                  return (
+                    <tr key={s.id}>
+                      <td className="border border-slate-300 px-2 py-1 ltr-num">{s.date}</td>
+                      <td className="border border-slate-300 px-2 py-1 ltr-field">
+                        <div className="font-bold">{formatted.durationSummary}</div>
+                        <div className="text-[10px] text-slate-600">
+                          Total UF: {formatted.ufSummary}
+                        </div>
+                      </td>
+                      <td className="border border-slate-300 px-2 py-1 ltr-field">
+                        <div>{access || '—'}</div>
+                        {s.accessInsertionDate && (
+                          <div className="text-[10px] text-slate-600">
+                            Inserted: {s.accessInsertionDate}
+                          </div>
+                        )}
+                        {anticoag && (
+                          <div className="text-[10px] font-semibold text-slate-700">{anticoag}</div>
+                        )}
+                        {s.accessNotes && (
+                          <div className="text-[10px] text-slate-600" dir="rtl">
+                            {s.accessNotes}
+                          </div>
+                        )}
+                      </td>
+                      <td className="border border-slate-300 px-2 py-1">{s.remarks || '—'}</td>
+                      <td className="border border-slate-300 px-2 py-1">{s.updatedBy}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

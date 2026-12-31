@@ -1,24 +1,30 @@
 import React, { useState } from 'react';
-import { Pill, RotateCcw, StopCircle, Trash2 } from 'lucide-react';
+import { Pencil, Pill, RotateCcw, StopCircle, Trash2 } from 'lucide-react';
 import { DrugRecord } from '../../types';
 import { DRUG_FREQUENCIES, DRUG_ROUTES } from '../../utils/constants';
-import { getCairoDateString } from '../../utils/cairoTime';
+import { formatTimestampCairo, getCairoDateString } from '../../utils/cairoTime';
 import {
   addDrug,
-  deleteSubcollectionDocAdmin,
+  adjustDrugDoseBatch,
+  deleteSubcollectionDoc,
   resumeDrug,
-  stopDrug
+  stopDrug,
+  updateDrugTypoFix
 } from '../../services/firestoreService';
 import { useAuth } from '../../contexts/AuthContext';
+import { Modal } from '../Modal';
 
 interface Props {
   patientId: string;
   drugs: DrugRecord[];
 }
 
-export const PatientDrugsTab: React.FC<Props> = ({ patientId, drugs }) => {
-  const { profile, isAdmin } = useAuth();
+type DrugEditMode = 'typo' | 'adjust';
 
+export const PatientDrugsTab: React.FC<Props> = ({ patientId, drugs }) => {
+  const { profile } = useAuth();
+
+  // Add new drug form state
   const [name, setName] = useState('');
   const [dose, setDose] = useState('');
   const [route, setRoute] = useState('IV');
@@ -29,8 +35,20 @@ export const PatientDrugsTab: React.FC<Props> = ({ patientId, drugs }) => {
   const [busyDrugId, setBusyDrugId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Smart Edit Medication Modal state
+  const [editingDrug, setEditingDrug] = useState<DrugRecord | null>(null);
+  const [editMode, setEditMode] = useState<DrugEditMode>('typo');
+  const [editName, setEditName] = useState('');
+  const [editDose, setEditDose] = useState('');
+  const [editRoute, setEditRoute] = useState('IV');
+  const [editFrequency, setEditFrequency] = useState('OD');
+  const [editStartedAt, setEditStartedAt] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+
   const activeDrugs = drugs.filter((d) => d.status === 'active');
-  const stoppedDrugs = drugs.filter((d) => d.status === 'stopped');
+  const historyDrugs = drugs.filter((d) => d.status === 'adjusted' || d.status === 'stopped');
 
   const handleAddDrug = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -65,6 +83,53 @@ export const PatientDrugsTab: React.FC<Props> = ({ patientId, drugs }) => {
     }
   };
 
+  const openEditDrugModal = (drug: DrugRecord) => {
+    const todayCairo = getCairoDateString();
+    const isSameDay = drug.startedAt === todayCairo;
+    setEditingDrug(drug);
+    setEditMode(isSameDay ? 'typo' : 'adjust');
+    setEditName(drug.name);
+    setEditDose(drug.dose);
+    setEditRoute(drug.route || 'IV');
+    setEditFrequency(drug.frequency || 'OD');
+    setEditStartedAt(drug.startedAt || todayCairo);
+    setEditNotes(drug.notes ?? '');
+    setEditError(null);
+  };
+
+  const handleSaveEditDrug = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingDrug || savingEdit || !profile) return;
+    if (!editName.trim()) {
+      setEditError('يرجى إدخال اسم الدواء.');
+      return;
+    }
+
+    setEditError(null);
+    setSavingEdit(true);
+    try {
+      const payload = {
+        name: editName.trim(),
+        dose: editDose.trim(),
+        route: editRoute,
+        frequency: editFrequency,
+        startedAt: editStartedAt || getCairoDateString(),
+        notes: editNotes.trim()
+      };
+
+      if (editMode === 'typo') {
+        await updateDrugTypoFix(patientId, editingDrug.id, payload, profile.displayName);
+      } else {
+        await adjustDrugDoseBatch(patientId, editingDrug, payload, profile.displayName);
+      }
+      setEditingDrug(null);
+    } catch {
+      setEditError('تعذر حفظ التعديل. حاول مرة أخرى.');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   const handleStop = async (drugId: string) => {
     if (!profile || busyDrugId) return;
     setBusyDrugId(drugId);
@@ -85,11 +150,18 @@ export const PatientDrugsTab: React.FC<Props> = ({ patientId, drugs }) => {
     }
   };
 
-  const handleHardDelete = async (drugId: string) => {
-    if (!isAdmin) return;
-    if (!window.confirm('حذف الدواء نهائياً من السجل؟')) return;
-    await deleteSubcollectionDocAdmin(patientId, 'drugs', drugId);
+  const handleDelete = async (drugId: string) => {
+    if (busyDrugId) return;
+    if (!window.confirm('هل أنت متأكد من حذف الدواء نهائياً من السجل؟')) return;
+    setBusyDrugId(drugId);
+    try {
+      await deleteSubcollectionDoc(patientId, 'drugs', drugId);
+    } finally {
+      setBusyDrugId(null);
+    }
   };
+
+  const todayCairo = getCairoDateString();
 
   return (
     <div className="space-y-5">
@@ -211,7 +283,7 @@ export const PatientDrugsTab: React.FC<Props> = ({ patientId, drugs }) => {
         </div>
       </form>
 
-      {/* Active Drugs */}
+      {/* Active Medications */}
       <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-soft overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
           <h3 className="font-bold text-slate-900 dark:text-white">
@@ -250,13 +322,30 @@ export const PatientDrugsTab: React.FC<Props> = ({ patientId, drugs }) => {
                   {d.notes && (
                     <p className="text-xs text-slate-600 dark:text-slate-300">{d.notes}</p>
                   )}
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    بدأ: <span className="ltr-num font-semibold">{d.startedAt}</span> • بواسطة{' '}
-                    {d.updatedBy}
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span>
+                      بدأ: <span className="ltr-num font-semibold">{d.startedAt}</span> • بواسطة{' '}
+                      {d.updatedBy}
+                    </span>
+                    {d.updatedByName && d.updatedAt && (
+                      <span className="text-slate-400">
+                        • آخر تعديل: {d.updatedByName} — {formatTimestampCairo(d.updatedAt)}
+                      </span>
+                    )}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busyDrugId === d.id}
+                    onClick={() => openEditDrugModal(d)}
+                    title="تعديل الدواء / الجرعة"
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-brand-300 dark:border-brand-800 text-brand-800 dark:text-brand-300 hover:bg-brand-50 dark:hover:bg-brand-950/50 text-xs font-bold transition disabled:opacity-50"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    تعديل
+                  </button>
                   <button
                     type="button"
                     disabled={busyDrugId === d.id}
@@ -264,17 +353,17 @@ export const PatientDrugsTab: React.FC<Props> = ({ patientId, drugs }) => {
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-bold transition disabled:opacity-50"
                   >
                     <StopCircle className="w-4 h-4" />
-                    إيقاف الدواء
+                    إيقاف (D/C)
                   </button>
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => handleHardDelete(d.id)}
-                      className="p-2 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={busyDrugId === d.id}
+                    onClick={() => handleDelete(d.id)}
+                    title="حذف الدواء"
+                    className="p-2 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-50 transition"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
                 </div>
               </div>
             ))}
@@ -282,61 +371,261 @@ export const PatientDrugsTab: React.FC<Props> = ({ patientId, drugs }) => {
         )}
       </section>
 
-      {/* Stopped Drugs History */}
-      {stoppedDrugs.length > 0 && (
+      {/* Adjusted & Stopped (D/C) Medication History */}
+      {historyDrugs.length > 0 && (
         <section className="rounded-2xl bg-slate-100/70 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 overflow-hidden">
           <div className="px-5 py-3 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
             <h3 className="text-sm font-bold text-slate-600 dark:text-slate-300">
-              الأدوية الموقوفة (Stopped Drugs History)
+              سجل الأدوية المعدّلة والموقوفة (Adjusted &amp; D/C History)
             </h3>
-            <span className="text-xs font-bold text-slate-500">{stoppedDrugs.length}</span>
+            <span className="text-xs font-bold text-slate-500">{historyDrugs.length}</span>
           </div>
           <div className="divide-y divide-slate-200/70 dark:divide-slate-800">
-            {stoppedDrugs.map((d) => (
-              <div
-                key={d.id}
-                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 opacity-80"
-              >
-                <div className="space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-2 ltr-field">
-                    <span className="text-sm font-bold line-through text-slate-600 dark:text-slate-400">
-                      {d.name}
-                    </span>
-                    <span className="text-xs text-slate-500">
-                      {d.dose} {d.route} {d.frequency}
-                    </span>
+            {historyDrugs.map((d) => {
+              const isAdjusted = d.status === 'adjusted';
+              return (
+                <div
+                  key={d.id}
+                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 opacity-85"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 ltr-field">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                          isAdjusted
+                            ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
+                            : 'bg-slate-200 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        {isAdjusted ? 'Adjusted' : 'D/C'}
+                      </span>
+                      <span
+                        className={`text-sm font-bold text-slate-600 dark:text-slate-300 ${
+                          isAdjusted ? '' : 'line-through'
+                        }`}
+                      >
+                        {d.name}
+                      </span>
+                      <span className="text-xs text-slate-500">
+                        {d.dose} {d.route} {d.frequency}
+                      </span>
+                    </div>
+                    {d.adjustmentNote && (
+                      <div className="text-xs font-semibold text-amber-800 dark:text-amber-300">
+                        {d.adjustmentNote}
+                      </div>
+                    )}
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      بدأ: <span className="ltr-num">{d.startedAt}</span> •{' '}
+                      {isAdjusted ? 'تعديل:' : 'أُوقف:'}{' '}
+                      <span className="ltr-num font-semibold">
+                        {d.adjustedAt || d.stoppedAt || '—'}
+                      </span>
+                      {d.adjustedBy || d.stoppedBy
+                        ? ` (${d.adjustedBy || d.stoppedBy})`
+                        : ''}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    بدأ: <span className="ltr-num">{d.startedAt}</span> • أُوقف:{' '}
-                    <span className="ltr-num font-semibold">{d.stoppedAt || '—'}</span>
-                    {d.stoppedBy ? ` (${d.stoppedBy})` : ''}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={busyDrugId === d.id}
-                    onClick={() => handleResume(d.id)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 text-xs font-bold transition"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    إعادة تفعيل
-                  </button>
-                  {isAdmin && (
+                  <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() => handleHardDelete(d.id)}
-                      className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                      disabled={busyDrugId === d.id}
+                      onClick={() => handleResume(d.id)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 text-xs font-bold transition"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      إعادة تفعيل
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyDrugId === d.id}
+                      onClick={() => handleDelete(d.id)}
+                      title="حذف الدواء"
+                      className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-50"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
-                  )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
+
+      {/* Smart Edit Medication Modal (Same-Day Typo Fix vs Day 2+ Dose Adjustment) */}
+      <Modal
+        open={!!editingDrug}
+        onClose={() => setEditingDrug(null)}
+        title="تعديل الدواء / الجرعة"
+        subtitle={
+          editingDrug
+            ? editingDrug.startedAt === todayCairo
+              ? 'تم بدء الدواء اليوم — الوضع الافتراضي هو "تصحيح إدخال" بدون تكرار السجل.'
+              : `بدأ الدواء بتاريخ ${editingDrug.startedAt} — الوضع الافتراضي هو "تعديل جرعة" لحفظ التسلسل العلاجي.`
+            : undefined
+        }
+        maxWidthClass="max-w-xl"
+      >
+        <form onSubmit={handleSaveEditDrug} className="space-y-4">
+          {/* Mode Toggle Pill */}
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setEditMode('typo')}
+                className={`py-2 px-3 rounded-lg text-xs sm:text-sm font-bold transition ${
+                  editMode === 'typo'
+                    ? 'bg-brand-700 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                تصحيح إدخال (Typo Fix)
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditMode('adjust')}
+                className={`py-2 px-3 rounded-lg text-xs sm:text-sm font-bold transition ${
+                  editMode === 'adjust'
+                    ? 'bg-amber-600 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                تعديل جرعة / خطة (Dose Adjustment)
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              {editMode === 'typo'
+                ? 'سيتم تحديث السجل الحالي مباشرة دون إنشاء سجل جديد أو نقله للسجل التاريخي.'
+                : `سيتم أرشفة الجرعة القديمة بحالة "Adjusted" بتاريخ اليوم (${todayCairo}) وإنشاء دواء نشط جديد بالجرعة المعدّلة تلقائياً.`}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                اسم الدواء (Drug Name) *
+              </label>
+              <input
+                type="text"
+                required
+                dir="ltr"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="ltr-field w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-brand-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                الجرعة (Dose)
+              </label>
+              <input
+                type="text"
+                dir="ltr"
+                value={editDose}
+                onChange={(e) => setEditDose(e.target.value)}
+                placeholder="e.g. 1 g / 40 mg"
+                className="ltr-field w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-semibold"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                الطريقة (Route)
+              </label>
+              <select
+                dir="ltr"
+                value={editRoute}
+                onChange={(e) => setEditRoute(e.target.value)}
+                className="ltr-field w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-semibold"
+              >
+                {DRUG_ROUTES.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                التكرار (Freq)
+              </label>
+              <select
+                dir="ltr"
+                value={editFrequency}
+                onChange={(e) => setEditFrequency(e.target.value)}
+                className="ltr-field w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-semibold"
+              >
+                {DRUG_FREQUENCIES.map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                {editMode === 'adjust' ? 'تاريخ بدء الجرعة الجديدة' : 'تاريخ البدء'}
+              </label>
+              <input
+                type="date"
+                dir="ltr"
+                disabled={editMode === 'adjust'}
+                value={editMode === 'adjust' ? todayCairo : editStartedAt}
+                onChange={(e) => setEditStartedAt(e.target.value)}
+                className="ltr-field w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-semibold disabled:opacity-65"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              ملاحظات (Notes)
+            </label>
+            <input
+              type="text"
+              value={editNotes}
+              onChange={(e) => setEditNotes(e.target.value)}
+              placeholder="مثال: تعديل الجرعة حسب eGFR / بعد الغسيل"
+              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm"
+            />
+          </div>
+
+          {editError && (
+            <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 p-3 text-xs font-semibold text-rose-700 dark:text-rose-300">
+              {editError}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setEditingDrug(null)}
+              className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-bold"
+            >
+              إلغاء
+            </button>
+            <button
+              type="submit"
+              disabled={savingEdit}
+              className={`px-5 py-2 rounded-xl disabled:opacity-60 text-white text-sm font-bold transition ${
+                editMode === 'adjust'
+                  ? 'bg-amber-600 hover:bg-amber-700'
+                  : 'bg-brand-700 hover:bg-brand-800'
+              }`}
+            >
+              {savingEdit
+                ? 'جاري الحفظ...'
+                : editMode === 'adjust'
+                ? 'تأكيد تعديل الجرعة'
+                : 'حفظ التصحيح'}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };

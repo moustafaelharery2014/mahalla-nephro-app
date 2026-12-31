@@ -181,7 +181,8 @@ function mapPatientDoc(id: string, data: Record<string, unknown>): Patient {
       hr: vitals.hr ?? '',
       temp: vitals.temp ?? '',
       rr: vitals.rr ?? '',
-      o2Sat: vitals.o2Sat ?? ''
+      o2Sat: vitals.o2Sat ?? '',
+      ...(vitals.rbs ? { rbs: vitals.rbs } : {})
     },
     generalExam: String(data.generalExam ?? ''),
     localExam: String(data.localExam ?? ''),
@@ -439,6 +440,7 @@ export function subscribeProgressNotes(
     (snap) => {
       const list: ProgressNote[] = snap.docs.map((d) => {
         const data = d.data();
+        const vitals = data.vitals as ProgressNote['vitals'] | undefined;
         return {
           id: d.id,
           dateTime: String(data.dateTime ?? ''),
@@ -447,9 +449,11 @@ export function subscribeProgressNotes(
           urineOutput: data.urineOutput,
           vascularAccess: data.vascularAccess,
           quickFlags: Array.isArray(data.quickFlags) ? data.quickFlags : [],
+          ...(vitals ? { vitals } : {}),
           assessment: String(data.assessment ?? ''),
           plan: String(data.plan ?? ''),
           updatedBy: String(data.updatedBy ?? ''),
+          updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
           updatedAt: data.updatedAt ?? null,
           createdAt: data.createdAt ?? null
         };
@@ -463,7 +467,7 @@ export function subscribeProgressNotes(
 
 export async function addProgressNote(
   patientId: string,
-  note: Omit<ProgressNote, 'id' | 'updatedBy' | 'updatedAt' | 'createdAt'>,
+  note: Omit<ProgressNote, 'id' | 'updatedBy' | 'updatedByName' | 'updatedAt' | 'createdAt'>,
   actorName: string
 ): Promise<void> {
   const db = requireDb();
@@ -476,19 +480,58 @@ export async function addProgressNote(
     updatedAt: serverTimestamp()
   });
 
-  // Update patient header's daily shift indicator atomically
+  // Update patient header's daily shift indicator atomically (+ RBS snapshot if recorded)
   const patientRef = doc(db, 'patients', patientId);
-  batch.update(patientRef, {
+  const parsedRbs = parseNumericValue(note.vitals?.rbs);
+  const patientPatch: Record<string, unknown> = {
     lastProgressShiftDate: note.shiftDate || getCairoShiftDate(),
     lastProgressAt: serverTimestamp(),
     updatedBy: actorName,
     updatedAt: serverTimestamp()
+  };
+
+  if (parsedRbs !== null) {
+    const existingSnap = await getDoc(patientRef);
+    const prevLatest = (existingSnap.data()?.latestLabs as Record<string, unknown>) ?? {};
+    patientPatch.latestLabs = { ...prevLatest, rbs: parsedRbs };
+  }
+
+  batch.update(patientRef, patientPatch);
+  await batch.commit();
+}
+
+export async function updateProgressNote(
+  patientId: string,
+  noteId: string,
+  note: Omit<ProgressNote, 'id' | 'updatedBy' | 'updatedByName' | 'updatedAt' | 'createdAt'>,
+  actorName: string
+): Promise<void> {
+  const db = requireDb();
+  const batch = writeBatch(db);
+  const noteRef = doc(db, 'patients', patientId, 'progressNotes', noteId);
+  batch.update(noteRef, {
+    ...note,
+    updatedBy: actorName,
+    updatedByName: actorName,
+    updatedAt: serverTimestamp()
   });
+
+  const parsedRbs = parseNumericValue(note.vitals?.rbs);
+  if (parsedRbs !== null) {
+    const patientRef = doc(db, 'patients', patientId);
+    const existingSnap = await getDoc(patientRef);
+    const prevLatest = (existingSnap.data()?.latestLabs as Record<string, unknown>) ?? {};
+    batch.update(patientRef, {
+      latestLabs: { ...prevLatest, rbs: parsedRbs },
+      updatedBy: actorName,
+      updatedAt: serverTimestamp()
+    });
+  }
 
   await batch.commit();
 }
 
-export async function deleteSubcollectionDocAdmin(
+export async function deleteSubcollectionDoc(
   patientId: string,
   subcollection: 'progressNotes' | 'drugs' | 'labs' | 'hdSessions',
   docId: string
@@ -496,6 +539,8 @@ export async function deleteSubcollectionDocAdmin(
   const db = requireDb();
   await deleteDoc(doc(db, 'patients', patientId, subcollection, docId));
 }
+
+export const deleteSubcollectionDocAdmin = deleteSubcollectionDoc;
 
 // ============================================================================
 // Subcollection 2: Drug Sheet (patients/{id}/drugs)
@@ -524,7 +569,12 @@ export function subscribeDrugs(
           startedAt: String(data.startedAt ?? ''),
           stoppedAt: data.stoppedAt ?? null,
           stoppedBy: data.stoppedBy ?? null,
+          adjustedAt: data.adjustedAt ?? null,
+          adjustedBy: data.adjustedBy ?? null,
+          adjustmentNote: data.adjustmentNote ?? null,
+          previousMedicationId: data.previousMedicationId ?? null,
           updatedBy: String(data.updatedBy ?? ''),
+          updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
           updatedAt: data.updatedAt ?? null,
           createdAt: data.createdAt ?? null
         };
@@ -540,12 +590,25 @@ export function subscribeDrugs(
   );
 }
 
+export type NewDrugInput = Omit<
+  DrugRecord,
+  | 'id'
+  | 'status'
+  | 'stoppedAt'
+  | 'stoppedBy'
+  | 'adjustedAt'
+  | 'adjustedBy'
+  | 'adjustmentNote'
+  | 'previousMedicationId'
+  | 'updatedBy'
+  | 'updatedByName'
+  | 'updatedAt'
+  | 'createdAt'
+>;
+
 export async function addDrug(
   patientId: string,
-  input: Omit<
-    DrugRecord,
-    'id' | 'status' | 'stoppedAt' | 'stoppedBy' | 'updatedBy' | 'updatedAt' | 'createdAt'
-  >,
+  input: NewDrugInput,
   actorName: string
 ): Promise<void> {
   const db = requireDb();
@@ -558,6 +621,77 @@ export async function addDrug(
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   });
+}
+
+/**
+ * Same-day Typo Fix: updates the existing medication document in-place without archiving or duplicating.
+ */
+export async function updateDrugTypoFix(
+  patientId: string,
+  drugId: string,
+  input: NewDrugInput,
+  actorName: string
+): Promise<void> {
+  const db = requireDb();
+  await updateDoc(doc(db, 'patients', patientId, 'drugs', drugId), {
+    ...input,
+    updatedBy: actorName,
+    updatedByName: actorName,
+    updatedAt: serverTimestamp()
+  });
+}
+
+/**
+ * Day 2+ Dose Adjustment (atomic writeBatch):
+ * 1) Marks existing medication as "adjusted", sets stop/end date to today (Cairo), records adjustment note.
+ * 2) Creates a new "active" medication entry starting today with updated dose/frequency/notes and links previousMedicationId.
+ */
+export async function adjustDrugDoseBatch(
+  patientId: string,
+  oldDrug: DrugRecord,
+  nextInput: NewDrugInput,
+  actorName: string
+): Promise<void> {
+  const db = requireDb();
+  const todayCairo = getCairoDateString();
+  const batch = writeBatch(db);
+
+  const summaryParts = [nextInput.dose, nextInput.route, nextInput.frequency]
+    .map((v) => v.trim())
+    .filter(Boolean);
+  const summaryText = summaryParts.length > 0 ? summaryParts.join(' ') : nextInput.name;
+  const adjustmentNote = `تم تعديل الجرعة إلى: ${summaryText}`;
+
+  const oldRef = doc(db, 'patients', patientId, 'drugs', oldDrug.id);
+  batch.update(oldRef, {
+    status: 'adjusted',
+    stoppedAt: todayCairo,
+    stoppedBy: actorName,
+    adjustedAt: todayCairo,
+    adjustedBy: actorName,
+    adjustmentNote,
+    updatedBy: actorName,
+    updatedByName: actorName,
+    updatedAt: serverTimestamp()
+  });
+
+  const newRef = doc(collection(db, 'patients', patientId, 'drugs'));
+  batch.set(newRef, {
+    ...nextInput,
+    startedAt: todayCairo,
+    status: 'active',
+    stoppedAt: null,
+    stoppedBy: null,
+    adjustedAt: null,
+    adjustedBy: null,
+    adjustmentNote: null,
+    previousMedicationId: oldDrug.id,
+    updatedBy: actorName,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+
+  await batch.commit();
 }
 
 export async function stopDrug(
@@ -585,6 +719,9 @@ export async function resumeDrug(
     status: 'active',
     stoppedAt: null,
     stoppedBy: null,
+    adjustedAt: null,
+    adjustedBy: null,
+    adjustmentNote: null,
     updatedBy: actorName,
     updatedAt: serverTimestamp()
   });
@@ -612,6 +749,7 @@ export function subscribeLabs(
           date: String(data.date ?? ''),
           cr: data.cr ?? '',
           urea: data.urea ?? '',
+          rbs: data.rbs ?? '',
           na: data.na ?? '',
           k: data.k ?? '',
           ca: data.ca ?? '',
@@ -633,6 +771,7 @@ export function subscribeLabs(
           cultureOrganism: data.cultureOrganism ?? '',
           cultureSensitivity: data.cultureSensitivity ?? '',
           updatedBy: String(data.updatedBy ?? ''),
+          updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
           updatedAt: data.updatedAt ?? null,
           createdAt: data.createdAt ?? null
         };
@@ -651,9 +790,29 @@ export function subscribeLabs(
   );
 }
 
+function extractLatestLabsPatch(
+  input: Omit<LabRecord, 'id' | 'updatedBy' | 'updatedByName' | 'updatedAt' | 'createdAt'>
+): Record<string, number | string> {
+  const latestLabs: Record<string, number | string> = { date: input.date };
+  const mapNumeric = (key: string, val?: string) => {
+    const parsed = parseNumericValue(val);
+    if (parsed !== null) latestLabs[key] = parsed;
+  };
+  mapNumeric('cr', input.cr);
+  mapNumeric('urea', input.urea);
+  mapNumeric('rbs', input.rbs);
+  mapNumeric('k', input.k);
+  mapNumeric('na', input.na);
+  mapNumeric('hb', input.hb);
+  mapNumeric('ph', input.ph);
+  mapNumeric('hco3', input.hco3);
+  mapNumeric('pco2', input.pco2);
+  return latestLabs;
+}
+
 export async function addLabRecord(
   patientId: string,
-  input: Omit<LabRecord, 'id' | 'updatedBy' | 'updatedAt' | 'createdAt'>,
+  input: Omit<LabRecord, 'id' | 'updatedBy' | 'updatedByName' | 'updatedAt' | 'createdAt'>,
   actorName: string
 ): Promise<void> {
   const db = requireDb();
@@ -668,20 +827,40 @@ export async function addLabRecord(
 
   // Snapshot key latest labs on patient header for quick calculators pre-fill
   if (input.recordType === 'panel') {
-    const latestLabs: Record<string, number | string> = { date: input.date };
-    const mapNumeric = (key: string, val?: string) => {
-      const parsed = parseNumericValue(val);
-      if (parsed !== null) latestLabs[key] = parsed;
-    };
-    mapNumeric('cr', input.cr);
-    mapNumeric('urea', input.urea);
-    mapNumeric('k', input.k);
-    mapNumeric('na', input.na);
-    mapNumeric('hb', input.hb);
-    mapNumeric('ph', input.ph);
-    mapNumeric('hco3', input.hco3);
-    mapNumeric('pco2', input.pco2);
+    const latestLabs = extractLatestLabsPatch(input);
+    if (Object.keys(latestLabs).length > 1) {
+      const pRef = doc(db, 'patients', patientId);
+      const existingSnap = await getDoc(pRef);
+      const prevLatest = (existingSnap.data()?.latestLabs as Record<string, unknown>) ?? {};
+      batch.update(pRef, {
+        latestLabs: { ...prevLatest, ...latestLabs },
+        updatedBy: actorName,
+        updatedAt: serverTimestamp()
+      });
+    }
+  }
 
+  await batch.commit();
+}
+
+export async function updateLabRecord(
+  patientId: string,
+  labId: string,
+  input: Omit<LabRecord, 'id' | 'updatedBy' | 'updatedByName' | 'updatedAt' | 'createdAt'>,
+  actorName: string
+): Promise<void> {
+  const db = requireDb();
+  const batch = writeBatch(db);
+  const labRef = doc(db, 'patients', patientId, 'labs', labId);
+  batch.update(labRef, {
+    ...input,
+    updatedBy: actorName,
+    updatedByName: actorName,
+    updatedAt: serverTimestamp()
+  });
+
+  if (input.recordType === 'panel') {
+    const latestLabs = extractLatestLabsPatch(input);
     if (Object.keys(latestLabs).length > 1) {
       const pRef = doc(db, 'patients', patientId);
       const existingSnap = await getDoc(pRef);
@@ -719,21 +898,46 @@ export function subscribeHdSessions(
           duration: String(data.duration ?? ''),
           uf: String(data.uf ?? ''),
           remarks: String(data.remarks ?? ''),
+          totalDurationHrs:
+            typeof data.totalDurationHrs === 'number' ? data.totalDurationHrs : null,
+          totalUfLiters: typeof data.totalUfLiters === 'number' ? data.totalUfLiters : null,
+          isoUfIncluded: Boolean(data.isoUfIncluded),
+          isoUfDurationHrs:
+            typeof data.isoUfDurationHrs === 'number' ? data.isoUfDurationHrs : null,
+          isoUfLiters: typeof data.isoUfLiters === 'number' ? data.isoUfLiters : null,
+          vascularAccessType: (data.vascularAccessType as HdSession['vascularAccessType']) ?? '',
+          vascularAccessSide: (data.vascularAccessSide as HdSession['vascularAccessSide']) ?? '',
+          accessInsertionDate: data.accessInsertionDate ? String(data.accessInsertionDate) : '',
+          accessNotes: data.accessNotes ? String(data.accessNotes) : '',
+          anticoagulation: (data.anticoagulation as HdSession['anticoagulation']) ?? '',
+          anticoagulationNote: data.anticoagulationNote ? String(data.anticoagulationNote) : '',
           updatedBy: String(data.updatedBy ?? ''),
+          updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
           updatedAt: data.updatedAt ?? null,
           createdAt: data.createdAt ?? null
         };
       });
-      list.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+      list.sort((a, b) => {
+        const cmp = (b.date || '').localeCompare(a.date || '');
+        if (cmp !== 0) return cmp;
+        const ta = a.createdAt?.toMillis?.() ?? 0;
+        const tb = b.createdAt?.toMillis?.() ?? 0;
+        return tb - ta;
+      });
       onData(list);
     },
     (err) => onError?.(err)
   );
 }
 
+export type HdSessionInput = Omit<
+  HdSession,
+  'id' | 'updatedBy' | 'updatedByName' | 'updatedAt' | 'createdAt'
+>;
+
 export async function addHdSession(
   patientId: string,
-  input: Omit<HdSession, 'id' | 'updatedBy' | 'updatedAt' | 'createdAt'>,
+  input: HdSessionInput,
   actorName: string
 ): Promise<void> {
   const db = requireDb();
@@ -741,6 +945,21 @@ export async function addHdSession(
     ...input,
     updatedBy: actorName,
     createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+}
+
+export async function updateHdSession(
+  patientId: string,
+  sessionId: string,
+  input: HdSessionInput,
+  actorName: string
+): Promise<void> {
+  const db = requireDb();
+  await updateDoc(doc(db, 'patients', patientId, 'hdSessions', sessionId), {
+    ...input,
+    updatedBy: actorName,
+    updatedByName: actorName,
     updatedAt: serverTimestamp()
   });
 }
@@ -768,7 +987,8 @@ function mapConsultDoc(id: string, data: Record<string, unknown>): ConsultRecord
       hr: vitals.hr ?? '',
       temp: vitals.temp ?? '',
       rr: vitals.rr ?? '',
-      o2Sat: vitals.o2Sat ?? ''
+      o2Sat: vitals.o2Sat ?? '',
+      ...(vitals.rbs ? { rbs: vitals.rbs } : {})
     },
     initialLabsText: String(data.initialLabsText ?? ''),
     initialCr: data.initialCr ? String(data.initialCr) : '',

@@ -109,16 +109,20 @@ export const PatientDetailPage: React.FC = () => {
     [availableWards, patient]
   );
 
-  // Build calculator prefill from patient's demographics + latest non-empty panel labs (including Urea)
+  // Build calculator prefill from patient's demographics + latest non-empty panel labs & vitals (including Urea & RBS)
   const calculatorPrefill = useMemo<CalculatorPrefill>(() => {
     if (!patient) return {};
     const panelLabs = labs.filter((l) => l.recordType === 'panel');
-    const latestLabVal = (field: 'cr' | 'urea' | 'ph' | 'pco2' | 'hco3' | 'na') => {
+    const latestLabVal = (field: 'cr' | 'urea' | 'rbs' | 'ph' | 'pco2' | 'hco3' | 'na') => {
       const fromPanel = panelLabs.find((l) => l[field]?.trim())?.[field]?.trim();
       if (fromPanel) return fromPanel;
       const snapVal = patient.latestLabs?.[field];
       return snapVal !== undefined && snapVal !== null ? String(snapVal) : undefined;
     };
+
+    const latestProgressRbs = progressNotes.find((n) => n.vitals?.rbs?.trim())?.vitals?.rbs?.trim();
+    const resolvedRbs =
+      latestLabVal('rbs') || latestProgressRbs || patient.initialVitals.rbs?.trim() || undefined;
 
     return {
       patientName: patient.name,
@@ -126,13 +130,14 @@ export const PatientDetailPage: React.FC = () => {
       sex: patient.sex,
       cr: latestLabVal('cr'),
       urea: latestLabVal('urea'),
+      rbs: resolvedRbs,
       ph: latestLabVal('ph'),
       pco2: latestLabVal('pco2'),
       hco3: latestLabVal('hco3'),
       na: latestLabVal('na'),
       defaultTab: 'egfr'
     };
-  }, [patient, labs]);
+  }, [patient, labs, progressNotes]);
 
   const handleOpenCalculator = (tab: NonNullable<CalculatorPrefill['defaultTab']> = 'egfr') => {
     navigate('/calculators', {
@@ -359,7 +364,7 @@ export const PatientDetailPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Quick-Calculator Links (Auto-prefilled with latest Cr, ABG, HCO3 & Urea) */}
+          {/* Quick-Calculator Links (Auto-prefilled with latest Cr, ABG, HCO3, Urea, Na & RBS) */}
           <div className="flex flex-wrap items-center gap-1.5 pt-3 border-t border-slate-200/70 dark:border-slate-800">
             <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 ml-1">
               <Calculator className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" />
@@ -370,7 +375,9 @@ export const PatientDetailPage: React.FC = () => {
                 { id: 'egfr', label: 'eGFR (CKD-EPI 2021)' },
                 { id: 'abg', label: 'ABG Analyzer' },
                 { id: 'bicarb', label: 'HCO3 Deficit' },
-                { id: 'ktv', label: 'Kt/V & URR' }
+                { id: 'ktv', label: 'Kt/V & URR' },
+                { id: 'osmolality', label: 'Serum Osmolality' },
+                { id: 'corrected_na', label: 'Corrected Sodium' }
               ] as const
             ).map((calc) => (
               <button

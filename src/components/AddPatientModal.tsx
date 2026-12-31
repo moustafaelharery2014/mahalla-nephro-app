@@ -2,10 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Modal } from './Modal';
 import { WardSelector } from './WardSelector';
+import { UnitInput } from './UnitInput';
 import { AdmissionType, PatientOrigin, PatientSex } from '../types';
 import { ADMISSION_TYPE_META, ORIGIN_META } from '../utils/constants';
 import { getCairoDateString } from '../utils/cairoTime';
 import { normalizeNumericInput, parseNumericValue } from '../utils/numeric';
+import { sanitizeVitalInput, VITAL_FIELD_META } from '../utils/vitals';
 import { CUSTOM_WARD_VALUE, resolveWardSelection } from '../utils/wards';
 import { createPatient } from '../services/firestoreService';
 import { useAuth } from '../contexts/AuthContext';
@@ -39,6 +41,7 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
   const [temp, setTemp] = useState('');
   const [rr, setRr] = useState('');
   const [o2Sat, setO2Sat] = useState('');
+  const [rbs, setRbs] = useState('');
   const [generalExam, setGeneralExam] = useState('');
   const [localExam, setLocalExam] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -73,6 +76,7 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
     setTemp('');
     setRr('');
     setO2Sat('');
+    setRbs('');
     setGeneralExam('');
     setLocalExam('');
     setError(null);
@@ -101,6 +105,7 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
     setError(null);
     setSubmitting(true);
     try {
+      const cleanedRbs = sanitizeVitalInput('rbs', rbs);
       const id = await createPatient(
         {
           name: name.trim(),
@@ -116,11 +121,12 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
           pmh: pmh.trim(),
           provisionalDiagnosis: provisionalDiagnosis.trim(),
           initialVitals: {
-            bp: bp.trim(),
-            hr: hr.trim(),
-            temp: temp.trim(),
-            rr: rr.trim(),
-            o2Sat: o2Sat.trim()
+            bp: sanitizeVitalInput('bp', bp),
+            hr: sanitizeVitalInput('hr', hr),
+            temp: sanitizeVitalInput('temp', temp),
+            rr: sanitizeVitalInput('rr', rr),
+            o2Sat: sanitizeVitalInput('o2Sat', o2Sat),
+            ...(cleanedRbs ? { rbs: cleanedRbs } : {})
           },
           generalExam: generalExam.trim(),
           localExam: localExam.trim()
@@ -314,49 +320,63 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
         </div>
 
         <div>
-          <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+          <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
             العلامات الحيوية المبدئية (Initial Vitals)
           </label>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-            <input
-              type="text"
-              dir="ltr"
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            <UnitInput
+              compact
+              label={VITAL_FIELD_META.bp.label}
+              unit={VITAL_FIELD_META.bp.unit}
+              placeholder={VITAL_FIELD_META.bp.placeholder}
+              inputMode={VITAL_FIELD_META.bp.inputMode}
               value={bp}
-              onChange={(e) => setBp(e.target.value)}
-              placeholder="BP 120/80"
-              className="ltr-field rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-semibold"
+              onChange={(val) => setBp(sanitizeVitalInput('bp', val))}
             />
-            <input
-              type="text"
-              dir="ltr"
+            <UnitInput
+              compact
+              label={VITAL_FIELD_META.hr.label}
+              unit={VITAL_FIELD_META.hr.unit}
+              placeholder={VITAL_FIELD_META.hr.placeholder}
+              inputMode={VITAL_FIELD_META.hr.inputMode}
               value={hr}
-              onChange={(e) => setHr(e.target.value)}
-              placeholder="HR 85"
-              className="ltr-field rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-semibold"
+              onChange={(val) => setHr(sanitizeVitalInput('hr', val))}
             />
-            <input
-              type="text"
-              dir="ltr"
-              value={temp}
-              onChange={(e) => setTemp(e.target.value)}
-              placeholder="Temp 37.0"
-              className="ltr-field rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-semibold"
-            />
-            <input
-              type="text"
-              dir="ltr"
-              value={rr}
-              onChange={(e) => setRr(e.target.value)}
-              placeholder="RR 18"
-              className="ltr-field rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-semibold"
-            />
-            <input
-              type="text"
-              dir="ltr"
+            <UnitInput
+              compact
+              label={VITAL_FIELD_META.o2Sat.label}
+              unit={VITAL_FIELD_META.o2Sat.unit}
+              placeholder={VITAL_FIELD_META.o2Sat.placeholder}
+              inputMode={VITAL_FIELD_META.o2Sat.inputMode}
               value={o2Sat}
-              onChange={(e) => setO2Sat(e.target.value)}
-              placeholder="SpO2 98%"
-              className="ltr-field col-span-2 sm:col-span-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-semibold"
+              onChange={(val) => setO2Sat(sanitizeVitalInput('o2Sat', val))}
+            />
+            <UnitInput
+              compact
+              label={VITAL_FIELD_META.temp.label}
+              unit={VITAL_FIELD_META.temp.unit}
+              placeholder={VITAL_FIELD_META.temp.placeholder}
+              inputMode={VITAL_FIELD_META.temp.inputMode}
+              value={temp}
+              onChange={(val) => setTemp(sanitizeVitalInput('temp', val))}
+            />
+            <UnitInput
+              compact
+              label={VITAL_FIELD_META.rr.label}
+              unit={VITAL_FIELD_META.rr.unit}
+              placeholder={VITAL_FIELD_META.rr.placeholder}
+              inputMode={VITAL_FIELD_META.rr.inputMode}
+              value={rr}
+              onChange={(val) => setRr(sanitizeVitalInput('rr', val))}
+            />
+            <UnitInput
+              compact
+              label={VITAL_FIELD_META.rbs.label}
+              unit={VITAL_FIELD_META.rbs.unit}
+              placeholder={VITAL_FIELD_META.rbs.placeholder}
+              inputMode={VITAL_FIELD_META.rbs.inputMode}
+              value={rbs}
+              onChange={(val) => setRbs(sanitizeVitalInput('rbs', val))}
             />
           </div>
         </div>

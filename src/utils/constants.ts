@@ -102,11 +102,28 @@ export const URINE_OUTPUT_OPTIONS: UrineOutputStatus[] = [
 
 export const VASCULAR_ACCESS_OPTIONS: VascularAccessType[] = [
   'None',
-  'Femoral',
   'Jugular',
+  'Subclavian',
+  'Femoral',
   'Permcath',
   'AVF'
 ];
+
+export const HD_ACCESS_TYPES = [
+  'Jugular',
+  'Subclavian',
+  'Femoral',
+  'AVF',
+  'Permcath'
+] as const;
+
+export const HD_ACCESS_SIDES = ['Right', 'Left'] as const;
+
+export const HD_ANTICOAGULATION_OPTIONS = [
+  'Heparin',
+  'Clexane',
+  'Priming Only'
+] as const;
 
 export const QUICK_PROGRESS_FLAGS: QuickProgressFlag[] = [
   'Vitals stable',

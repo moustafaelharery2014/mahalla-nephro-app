@@ -25,6 +25,18 @@ export interface InitialVitals {
   temp: string;
   rr: string;
   o2Sat: string;
+  rbs?: string;
+}
+
+export interface ProgressVitals {
+  bp?: string;
+  hr?: string;
+  o2Sat?: string;
+  temp?: string;
+  rr?: string;
+  rbs?: string;
+  uopMl?: string;
+  intakeMl?: string;
 }
 
 export interface RadiologyOrConsultNote {
@@ -69,6 +81,7 @@ export interface Patient {
   latestLabs?: {
     cr?: number | null;
     urea?: number | null;
+    rbs?: number | null;
     k?: number | null;
     na?: number | null;
     hb?: number | null;
@@ -96,7 +109,7 @@ export interface Patient {
 
 export type VolumeStatus = 'Euvolemic' | 'Overloaded' | 'Depleted';
 export type UrineOutputStatus = 'Adequate' | 'Oliguric' | 'Anuric';
-export type VascularAccessType = 'None' | 'Femoral' | 'Jugular' | 'Permcath' | 'AVF';
+export type VascularAccessType = 'None' | 'Femoral' | 'Jugular' | 'Subclavian' | 'Permcath' | 'AVF';
 export type QuickProgressFlag =
   | 'Vitals stable'
   | 'Labs reviewed'
@@ -111,14 +124,16 @@ export interface ProgressNote {
   urineOutput?: UrineOutputStatus;
   vascularAccess?: VascularAccessType;
   quickFlags: QuickProgressFlag[];
+  vitals?: ProgressVitals;
   assessment: string; // Vitals & In/Out & Clinical Assessment
   plan: string; // Plan & Modifications
   updatedBy: string;
+  updatedByName?: string;
   updatedAt?: Timestamp | null;
   createdAt?: Timestamp | null;
 }
 
-export type DrugStatus = 'active' | 'stopped';
+export type DrugStatus = 'active' | 'stopped' | 'adjusted';
 
 export interface DrugRecord {
   id: string;
@@ -131,7 +146,12 @@ export interface DrugRecord {
   startedAt: string; // YYYY-MM-DD
   stoppedAt?: string | null;
   stoppedBy?: string | null;
+  adjustedAt?: string | null;
+  adjustedBy?: string | null;
+  adjustmentNote?: string | null;
+  previousMedicationId?: string | null;
   updatedBy: string;
+  updatedByName?: string;
   updatedAt?: Timestamp | null;
   createdAt?: Timestamp | null;
 }
@@ -145,6 +165,7 @@ export interface LabRecord {
   // Panel fields (numeric stored as string or number; parsed via helper)
   cr?: string;
   urea?: string;
+  rbs?: string;
   na?: string;
   k?: string;
   ca?: string;
@@ -171,17 +192,37 @@ export interface LabRecord {
   cultureSensitivity?: string;
 
   updatedBy: string;
+  updatedByName?: string;
   updatedAt?: Timestamp | null;
   createdAt?: Timestamp | null;
 }
 
+export type HdAccessType = 'Jugular' | 'Subclavian' | 'Femoral' | 'AVF' | 'Permcath';
+export type HdAccessSide = 'Right' | 'Left';
+export type HdAnticoagulation = 'Heparin' | 'Clexane' | 'Priming Only';
+
 export interface HdSession {
   id: string;
   date: string; // YYYY-MM-DD
-  duration: string; // e.g., "3.5 hrs"
+  duration: string; // e.g., "3.5 hrs" or formatted summary
   uf: string; // e.g., "2.0 L"
   remarks: string;
+
+  // Enhanced structured session fields (optional for backwards compatibility)
+  totalDurationHrs?: number | null;
+  totalUfLiters?: number | null;
+  isoUfIncluded?: boolean;
+  isoUfDurationHrs?: number | null;
+  isoUfLiters?: number | null;
+  vascularAccessType?: HdAccessType | '';
+  vascularAccessSide?: HdAccessSide | '';
+  accessInsertionDate?: string;
+  accessNotes?: string;
+  anticoagulation?: HdAnticoagulation | '';
+  anticoagulationNote?: string;
+
   updatedBy: string;
+  updatedByName?: string;
   updatedAt?: Timestamp | null;
   createdAt?: Timestamp | null;
 }
@@ -242,9 +283,10 @@ export interface CalculatorPrefill {
   sex?: PatientSex;
   cr?: string;
   urea?: string;
+  rbs?: string;
   ph?: string;
   pco2?: string;
   hco3?: string;
   na?: string;
-  defaultTab?: 'egfr' | 'abg' | 'bicarb' | 'ktv';
+  defaultTab?: 'egfr' | 'abg' | 'bicarb' | 'ktv' | 'osmolality' | 'corrected_na';
 }

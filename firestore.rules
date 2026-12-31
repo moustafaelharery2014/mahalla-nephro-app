@@ -58,30 +58,27 @@ service cloud.firestore {
     }
 
     // Patients & subcollections (drugs, progressNotes, labs, hdSessions):
-    // - Approved users can read, create, and update (archive / stop drugs / add notes).
-    // - Hard delete is strictly restricted to approved admins.
+    // - Approved users can read, create, and update patient headers.
+    // - Hard delete of an entire patient file remains restricted to approved admins.
+    // - Approved users can create, update, and delete subcollection entries (progress notes, drugs, labs, HD sessions).
     match /patients/{patientId} {
       allow read, create, update: if isApproved();
       allow delete: if isAdmin();
 
       match /progressNotes/{noteId} {
-        allow read, create, update: if isApproved();
-        allow delete: if isAdmin();
+        allow read, create, update, delete: if isApproved();
       }
 
       match /drugs/{drugId} {
-        allow read, create, update: if isApproved();
-        allow delete: if isAdmin();
+        allow read, create, update, delete: if isApproved();
       }
 
       match /labs/{labId} {
-        allow read, create, update: if isApproved();
-        allow delete: if isAdmin();
+        allow read, create, update, delete: if isApproved();
       }
 
       match /hdSessions/{sessionId} {
-        allow read, create, update: if isApproved();
-        allow delete: if isAdmin();
+        allow read, create, update, delete: if isApproved();
       }
     }
 

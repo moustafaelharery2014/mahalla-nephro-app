@@ -4,11 +4,13 @@ import { AdmissionType, Patient, PatientOrigin, PatientSex } from '../../types';
 import { ADMISSION_TYPE_META, ORIGIN_META } from '../../utils/constants';
 import { formatDateArabic, formatTimestampCairo } from '../../utils/cairoTime';
 import { normalizeNumericInput, parseNumericValue } from '../../utils/numeric';
+import { formatVitalDisplay, sanitizeVitalInput, VITAL_FIELD_META } from '../../utils/vitals';
 import { mergeWardLists, resolveWardSelection } from '../../utils/wards';
 import { updatePatientHeader } from '../../services/firestoreService';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDepartment } from '../../contexts/DepartmentContext';
 import { WardSelector } from '../WardSelector';
+import { UnitInput } from '../UnitInput';
 
 interface Props {
   patient: Patient;
@@ -35,11 +37,12 @@ export const PatientDemographicsTab: React.FC<Props> = ({ patient }) => {
   const [provisionalDiagnosis, setProvisionalDiagnosis] = useState(patient.provisionalDiagnosis);
   const [complaintHpi, setComplaintHpi] = useState(patient.complaintHpi);
   const [pmh, setPmh] = useState(patient.pmh);
-  const [bp, setBp] = useState(patient.initialVitals.bp);
-  const [hr, setHr] = useState(patient.initialVitals.hr);
-  const [temp, setTemp] = useState(patient.initialVitals.temp);
-  const [rr, setRr] = useState(patient.initialVitals.rr);
-  const [o2Sat, setO2Sat] = useState(patient.initialVitals.o2Sat);
+  const [bp, setBp] = useState(sanitizeVitalInput('bp', patient.initialVitals.bp));
+  const [hr, setHr] = useState(sanitizeVitalInput('hr', patient.initialVitals.hr));
+  const [temp, setTemp] = useState(sanitizeVitalInput('temp', patient.initialVitals.temp));
+  const [rr, setRr] = useState(sanitizeVitalInput('rr', patient.initialVitals.rr));
+  const [o2Sat, setO2Sat] = useState(sanitizeVitalInput('o2Sat', patient.initialVitals.o2Sat));
+  const [rbs, setRbs] = useState(sanitizeVitalInput('rbs', patient.initialVitals.rbs ?? ''));
   const [generalExam, setGeneralExam] = useState(patient.generalExam);
   const [localExam, setLocalExam] = useState(patient.localExam);
 
@@ -58,11 +61,12 @@ export const PatientDemographicsTab: React.FC<Props> = ({ patient }) => {
     setProvisionalDiagnosis(patient.provisionalDiagnosis);
     setComplaintHpi(patient.complaintHpi);
     setPmh(patient.pmh);
-    setBp(patient.initialVitals.bp);
-    setHr(patient.initialVitals.hr);
-    setTemp(patient.initialVitals.temp);
-    setRr(patient.initialVitals.rr);
-    setO2Sat(patient.initialVitals.o2Sat);
+    setBp(sanitizeVitalInput('bp', patient.initialVitals.bp));
+    setHr(sanitizeVitalInput('hr', patient.initialVitals.hr));
+    setTemp(sanitizeVitalInput('temp', patient.initialVitals.temp));
+    setRr(sanitizeVitalInput('rr', patient.initialVitals.rr));
+    setO2Sat(sanitizeVitalInput('o2Sat', patient.initialVitals.o2Sat));
+    setRbs(sanitizeVitalInput('rbs', patient.initialVitals.rbs ?? ''));
     setGeneralExam(patient.generalExam);
     setLocalExam(patient.localExam);
   }, [patient, editing]);
@@ -95,6 +99,7 @@ export const PatientDemographicsTab: React.FC<Props> = ({ patient }) => {
     setError(null);
     setSaving(true);
     try {
+      const cleanedRbs = sanitizeVitalInput('rbs', rbs);
       await updatePatientHeader(
         patient.id,
         {
@@ -111,11 +116,12 @@ export const PatientDemographicsTab: React.FC<Props> = ({ patient }) => {
           complaintHpi: complaintHpi.trim(),
           pmh: pmh.trim(),
           initialVitals: {
-            bp: bp.trim(),
-            hr: hr.trim(),
-            temp: temp.trim(),
-            rr: rr.trim(),
-            o2Sat: o2Sat.trim()
+            bp: sanitizeVitalInput('bp', bp),
+            hr: sanitizeVitalInput('hr', hr),
+            temp: sanitizeVitalInput('temp', temp),
+            rr: sanitizeVitalInput('rr', rr),
+            o2Sat: sanitizeVitalInput('o2Sat', o2Sat),
+            ...(cleanedRbs ? { rbs: cleanedRbs } : {})
           },
           generalExam: generalExam.trim(),
           localExam: localExam.trim()
@@ -313,49 +319,63 @@ export const PatientDemographicsTab: React.FC<Props> = ({ patient }) => {
         </div>
 
         <div>
-          <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+          <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-2">
             العلامات الحيوية المبدئية (Initial Vitals)
           </label>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-            <input
-              type="text"
-              dir="ltr"
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            <UnitInput
+              compact
+              label={VITAL_FIELD_META.bp.label}
+              unit={VITAL_FIELD_META.bp.unit}
+              placeholder={VITAL_FIELD_META.bp.placeholder}
+              inputMode={VITAL_FIELD_META.bp.inputMode}
               value={bp}
-              onChange={(e) => setBp(e.target.value)}
-              placeholder="BP"
-              className="ltr-field rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-semibold"
+              onChange={(val) => setBp(sanitizeVitalInput('bp', val))}
             />
-            <input
-              type="text"
-              dir="ltr"
+            <UnitInput
+              compact
+              label={VITAL_FIELD_META.hr.label}
+              unit={VITAL_FIELD_META.hr.unit}
+              placeholder={VITAL_FIELD_META.hr.placeholder}
+              inputMode={VITAL_FIELD_META.hr.inputMode}
               value={hr}
-              onChange={(e) => setHr(e.target.value)}
-              placeholder="HR"
-              className="ltr-field rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-semibold"
+              onChange={(val) => setHr(sanitizeVitalInput('hr', val))}
             />
-            <input
-              type="text"
-              dir="ltr"
-              value={temp}
-              onChange={(e) => setTemp(e.target.value)}
-              placeholder="Temp"
-              className="ltr-field rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-semibold"
-            />
-            <input
-              type="text"
-              dir="ltr"
-              value={rr}
-              onChange={(e) => setRr(e.target.value)}
-              placeholder="RR"
-              className="ltr-field rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-semibold"
-            />
-            <input
-              type="text"
-              dir="ltr"
+            <UnitInput
+              compact
+              label={VITAL_FIELD_META.o2Sat.label}
+              unit={VITAL_FIELD_META.o2Sat.unit}
+              placeholder={VITAL_FIELD_META.o2Sat.placeholder}
+              inputMode={VITAL_FIELD_META.o2Sat.inputMode}
               value={o2Sat}
-              onChange={(e) => setO2Sat(e.target.value)}
-              placeholder="SpO2"
-              className="ltr-field col-span-2 sm:col-span-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-semibold"
+              onChange={(val) => setO2Sat(sanitizeVitalInput('o2Sat', val))}
+            />
+            <UnitInput
+              compact
+              label={VITAL_FIELD_META.temp.label}
+              unit={VITAL_FIELD_META.temp.unit}
+              placeholder={VITAL_FIELD_META.temp.placeholder}
+              inputMode={VITAL_FIELD_META.temp.inputMode}
+              value={temp}
+              onChange={(val) => setTemp(sanitizeVitalInput('temp', val))}
+            />
+            <UnitInput
+              compact
+              label={VITAL_FIELD_META.rr.label}
+              unit={VITAL_FIELD_META.rr.unit}
+              placeholder={VITAL_FIELD_META.rr.placeholder}
+              inputMode={VITAL_FIELD_META.rr.inputMode}
+              value={rr}
+              onChange={(val) => setRr(sanitizeVitalInput('rr', val))}
+            />
+            <UnitInput
+              compact
+              label={VITAL_FIELD_META.rbs.label}
+              unit={VITAL_FIELD_META.rbs.unit}
+              placeholder={VITAL_FIELD_META.rbs.placeholder}
+              inputMode={VITAL_FIELD_META.rbs.inputMode}
+              value={rbs}
+              onChange={(val) => setRbs(sanitizeVitalInput('rbs', val))}
             />
           </div>
         </div>
@@ -492,21 +512,22 @@ export const PatientDemographicsTab: React.FC<Props> = ({ patient }) => {
           <div className="text-xs font-bold text-slate-500 dark:text-slate-400 mb-2">
             العلامات الحيوية المبدئية (Initial Vitals)
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 ltr-field">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 ltr-field">
             {[
-              { label: 'BP', value: patient.initialVitals.bp },
-              { label: 'HR', value: patient.initialVitals.hr },
-              { label: 'Temp', value: patient.initialVitals.temp },
-              { label: 'RR', value: patient.initialVitals.rr },
-              { label: 'O2 Sat', value: patient.initialVitals.o2Sat }
+              { label: 'BP', value: formatVitalDisplay('bp', patient.initialVitals.bp) },
+              { label: 'HR', value: formatVitalDisplay('hr', patient.initialVitals.hr) },
+              { label: 'SpO2', value: formatVitalDisplay('o2Sat', patient.initialVitals.o2Sat) },
+              { label: 'Temp', value: formatVitalDisplay('temp', patient.initialVitals.temp) },
+              { label: 'RR', value: formatVitalDisplay('rr', patient.initialVitals.rr) },
+              { label: 'RBS', value: formatVitalDisplay('rbs', patient.initialVitals.rbs) }
             ].map((v) => (
               <div
                 key={v.label}
                 className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-2.5"
               >
                 <div className="text-[11px] font-semibold text-slate-500">{v.label}</div>
-                <div className="text-sm font-extrabold text-slate-900 dark:text-white mt-0.5">
-                  {v.value || '—'}
+                <div className="text-sm font-extrabold text-slate-900 dark:text-white mt-0.5 ltr-num">
+                  {v.value}
                 </div>
               </div>
             ))}

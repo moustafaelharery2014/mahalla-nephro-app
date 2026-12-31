@@ -28,6 +28,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { useDepartment } from '../contexts/DepartmentContext';
 import { Modal } from '../components/Modal';
 import { WardSelector } from '../components/WardSelector';
+import { UnitInput } from '../components/UnitInput';
+import { sanitizeVitalInput, VITAL_FIELD_META } from '../utils/vitals';
 import { resolveWardSelection } from '../utils/wards';
 
 export const ConsultsPage: React.FC = () => {
@@ -57,6 +59,7 @@ export const ConsultsPage: React.FC = () => {
   const [temp, setTemp] = useState('');
   const [rr, setRr] = useState('');
   const [o2Sat, setO2Sat] = useState('');
+  const [rbs, setRbs] = useState('');
   const [initialCr, setInitialCr] = useState('');
   const [initialK, setInitialK] = useState('');
   const [initialNa, setInitialNa] = useState('');
@@ -142,6 +145,7 @@ export const ConsultsPage: React.FC = () => {
     setTemp('');
     setRr('');
     setO2Sat('');
+    setRbs('');
     setInitialCr('');
     setInitialK('');
     setInitialNa('');
@@ -166,11 +170,12 @@ export const ConsultsPage: React.FC = () => {
     setComplaintHpi(c.complaintHpi);
     setPmh(c.pmh);
     setProvisionalDiagnosis(c.provisionalDiagnosis);
-    setBp(c.initialVitals.bp);
-    setHr(c.initialVitals.hr);
-    setTemp(c.initialVitals.temp);
-    setRr(c.initialVitals.rr);
-    setO2Sat(c.initialVitals.o2Sat);
+    setBp(sanitizeVitalInput('bp', c.initialVitals.bp));
+    setHr(sanitizeVitalInput('hr', c.initialVitals.hr));
+    setTemp(sanitizeVitalInput('temp', c.initialVitals.temp));
+    setRr(sanitizeVitalInput('rr', c.initialVitals.rr));
+    setO2Sat(sanitizeVitalInput('o2Sat', c.initialVitals.o2Sat));
+    setRbs(sanitizeVitalInput('rbs', c.initialVitals.rbs ?? ''));
     setInitialCr(c.initialCr ?? '');
     setInitialK(c.initialK ?? '');
     setInitialNa(c.initialNa ?? '');
@@ -201,6 +206,7 @@ export const ConsultsPage: React.FC = () => {
     setFormError(null);
     setSavingForm(true);
     try {
+      const cleanedRbs = sanitizeVitalInput('rbs', rbs);
       const payload = {
         consultType,
         patientName: patientName.trim(),
@@ -212,11 +218,12 @@ export const ConsultsPage: React.FC = () => {
         pmh: pmh.trim(),
         provisionalDiagnosis: provisionalDiagnosis.trim(),
         initialVitals: {
-          bp: bp.trim(),
-          hr: hr.trim(),
-          temp: temp.trim(),
-          rr: rr.trim(),
-          o2Sat: o2Sat.trim()
+          bp: sanitizeVitalInput('bp', bp),
+          hr: sanitizeVitalInput('hr', hr),
+          temp: sanitizeVitalInput('temp', temp),
+          rr: sanitizeVitalInput('rr', rr),
+          o2Sat: sanitizeVitalInput('o2Sat', o2Sat),
+          ...(cleanedRbs ? { rbs: cleanedRbs } : {})
         },
         initialCr: initialCr.trim(),
         initialK: initialK.trim(),
@@ -757,86 +764,105 @@ export const ConsultsPage: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
               العلامات الحيوية
             </label>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-              <input
-                type="text"
-                dir="ltr"
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              <UnitInput
+                compact
+                label={VITAL_FIELD_META.bp.label}
+                unit={VITAL_FIELD_META.bp.unit}
+                placeholder={VITAL_FIELD_META.bp.placeholder}
+                inputMode={VITAL_FIELD_META.bp.inputMode}
                 value={bp}
-                onChange={(e) => setBp(e.target.value)}
-                placeholder="BP"
-                className="ltr-field rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-semibold"
+                onChange={(val) => setBp(sanitizeVitalInput('bp', val))}
               />
-              <input
-                type="text"
-                dir="ltr"
+              <UnitInput
+                compact
+                label={VITAL_FIELD_META.hr.label}
+                unit={VITAL_FIELD_META.hr.unit}
+                placeholder={VITAL_FIELD_META.hr.placeholder}
+                inputMode={VITAL_FIELD_META.hr.inputMode}
                 value={hr}
-                onChange={(e) => setHr(e.target.value)}
-                placeholder="HR"
-                className="ltr-field rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-semibold"
+                onChange={(val) => setHr(sanitizeVitalInput('hr', val))}
               />
-              <input
-                type="text"
-                dir="ltr"
-                value={temp}
-                onChange={(e) => setTemp(e.target.value)}
-                placeholder="Temp"
-                className="ltr-field rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-semibold"
-              />
-              <input
-                type="text"
-                dir="ltr"
-                value={rr}
-                onChange={(e) => setRr(e.target.value)}
-                placeholder="RR"
-                className="ltr-field rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-semibold"
-              />
-              <input
-                type="text"
-                dir="ltr"
+              <UnitInput
+                compact
+                label={VITAL_FIELD_META.o2Sat.label}
+                unit={VITAL_FIELD_META.o2Sat.unit}
+                placeholder={VITAL_FIELD_META.o2Sat.placeholder}
+                inputMode={VITAL_FIELD_META.o2Sat.inputMode}
                 value={o2Sat}
-                onChange={(e) => setO2Sat(e.target.value)}
-                placeholder="SpO2"
-                className="ltr-field col-span-2 sm:col-span-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-semibold"
+                onChange={(val) => setO2Sat(sanitizeVitalInput('o2Sat', val))}
+              />
+              <UnitInput
+                compact
+                label={VITAL_FIELD_META.temp.label}
+                unit={VITAL_FIELD_META.temp.unit}
+                placeholder={VITAL_FIELD_META.temp.placeholder}
+                inputMode={VITAL_FIELD_META.temp.inputMode}
+                value={temp}
+                onChange={(val) => setTemp(sanitizeVitalInput('temp', val))}
+              />
+              <UnitInput
+                compact
+                label={VITAL_FIELD_META.rr.label}
+                unit={VITAL_FIELD_META.rr.unit}
+                placeholder={VITAL_FIELD_META.rr.placeholder}
+                inputMode={VITAL_FIELD_META.rr.inputMode}
+                value={rr}
+                onChange={(val) => setRr(sanitizeVitalInput('rr', val))}
+              />
+              <UnitInput
+                compact
+                label={VITAL_FIELD_META.rbs.label}
+                unit={VITAL_FIELD_META.rbs.unit}
+                placeholder={VITAL_FIELD_META.rbs.placeholder}
+                inputMode={VITAL_FIELD_META.rbs.inputMode}
+                value={rbs}
+                onChange={(val) => setRbs(sanitizeVitalInput('rbs', val))}
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
               المعامل المبدئية (تُنقل تلقائياً لملف المريض عند التحويل)
             </label>
-            <div className="grid grid-cols-3 sm:grid-cols-7 gap-2 mb-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-2.5">
               {[
-                { label: 'Cr', val: initialCr, set: setInitialCr },
-                { label: 'K', val: initialK, set: setInitialK },
-                { label: 'Na', val: initialNa, set: setInitialNa },
-                { label: 'Hb', val: initialHb, set: setInitialHb },
-                { label: 'pH', val: initialPh, set: setInitialPh },
-                { label: 'HCO3', val: initialHco3, set: setInitialHco3 },
-                { label: 'pCO2', val: initialPco2, set: setInitialPco2 }
+                { label: 'Cr', unit: 'mg/dL', ph: '2.5', val: initialCr, set: setInitialCr },
+                { label: 'K', unit: 'mEq/L', ph: '5.2', val: initialK, set: setInitialK },
+                { label: 'Na', unit: 'mEq/L', ph: '136', val: initialNa, set: setInitialNa },
+                { label: 'Hb', unit: 'g/dL', ph: '9.5', val: initialHb, set: setInitialHb },
+                { label: 'pH', unit: '', ph: '7.30', val: initialPh, set: setInitialPh },
+                { label: 'HCO3', unit: 'mEq/L', ph: '16', val: initialHco3, set: setInitialHco3 },
+                { label: 'pCO2', unit: 'mmHg', ph: '32', val: initialPco2, set: setInitialPco2 }
               ].map((f) => (
-                <input
+                <UnitInput
                   key={f.label}
-                  type="text"
+                  compact
+                  label={f.label}
+                  unit={f.unit || undefined}
+                  placeholder={f.ph}
                   inputMode="decimal"
-                  dir="ltr"
                   value={f.val}
-                  onChange={(e) => f.set(normalizeNumericInput(e.target.value))}
-                  placeholder={f.label}
-                  className="ltr-field rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-2 text-xs font-semibold"
+                  onChange={(val) => f.set(normalizeNumericInput(val))}
                 />
               ))}
             </div>
-            <input
-              type="text"
-              value={initialLabsText}
-              onChange={(e) => setInitialLabsText(e.target.value)}
-              placeholder="معامل أو أشعات إضافية..."
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-semibold"
-            />
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                معامل أو أشعات إضافية
+              </label>
+              <input
+                type="text"
+                value={initialLabsText}
+                onChange={(e) => setInitialLabsText(e.target.value)}
+                placeholder="معامل أو أشعات إضافية..."
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-semibold"
+              />
+            </div>
           </div>
 
           <div>
