@@ -34,7 +34,7 @@ export const PrintablePatientSheet: React.FC<Props> = ({
       {/* Official Header */}
       <div className="flex items-center justify-between border-b-2 border-teal-800 pb-3 mb-4">
         <div className="flex items-center gap-3">
-          <KidneyEmblem size={44} />
+          <KidneyEmblem className="w-14 h-14" />
           <div>
             <h1 className="text-lg font-extrabold text-teal-900">
               قسم الكلى - مستشفى المحلة العام

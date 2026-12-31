@@ -51,7 +51,7 @@ export const AppLayout: React.FC = () => {
       <header className="no-print sticky top-0 z-30 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 safe-top">
         <div className="max-w-7xl mx-auto px-3.5 sm:px-6 h-16 flex items-center justify-between gap-3">
           <NavLink to="/" className="flex items-center gap-2.5 min-w-0">
-            <KidneyEmblem size={38} className="shrink-0" />
+            <KidneyEmblem className="w-10 h-10 sm:w-11 sm:h-11" />
             <div className="min-w-0">
               <div className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate leading-tight">
                 قسم الكلى مستشفى المحلة العام

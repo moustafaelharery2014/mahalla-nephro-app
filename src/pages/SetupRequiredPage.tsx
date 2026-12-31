@@ -8,7 +8,7 @@ export const SetupRequiredPage: React.FC = () => {
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4 safe-top safe-bottom">
       <div className="max-w-xl w-full rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-card p-6 sm:p-8 space-y-6">
         <div className="flex items-center gap-3.5">
-          <KidneyEmblem size={52} />
+          <KidneyEmblem className="w-14 h-14" />
           <div>
             <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
               قسم الكلى مستشفى المحلة العام

@@ -29,7 +29,7 @@ const AppRoutes: React.FC = () => {
   if (loading) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center gap-4 p-4">
-        <KidneyEmblem size={60} className="animate-pulse" />
+        <KidneyEmblem className="w-20 h-20 animate-pulse" />
         <p className="text-sm font-bold text-slate-600 dark:text-slate-300">
           جاري تحميل نظام قسم الكلى...
         </p>

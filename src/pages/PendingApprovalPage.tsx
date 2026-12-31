@@ -18,7 +18,7 @@ export const PendingApprovalPage: React.FC = () => {
         className="max-w-md w-full rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-card p-7 text-center space-y-5"
       >
         <div className="flex justify-center">
-          <KidneyEmblem size={58} />
+          <KidneyEmblem className="w-24 h-24 shadow-md" />
         </div>
 
         <div

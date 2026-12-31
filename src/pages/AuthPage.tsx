@@ -58,7 +58,7 @@ export const AuthPage: React.FC = () => {
         {/* Department Emblem & Title */}
         <div className="text-center space-y-3">
           <div className="flex justify-center">
-            <KidneyEmblem size={64} className="drop-shadow-sm" />
+            <KidneyEmblem className="w-24 h-24 shadow-md" />
           </div>
           <div>
             <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">
