@@ -1,60 +1,35 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { DocumentSnapshot } from 'firebase/firestore';
 import { Archive, RefreshCw, Search, Trash2 } from 'lucide-react';
-import {
-  fetchArchivedPatientsPage,
-  hardDeletePatientAdmin
-} from '../services/firestoreService';
+import { hardDeletePatientAdmin } from '../services/firestoreService';
 import { ArchiveOutcome, Patient } from '../types';
 import { ADMISSION_TYPE_META, ARCHIVE_OUTCOMES } from '../utils/constants';
 import { formatDateArabic, formatTimestampCairo } from '../utils/cairoTime';
 import { useAuth } from '../contexts/AuthContext';
+import { useAppData } from '../contexts/AppDataContext';
 
 export const ArchivePage: React.FC = () => {
   const { isAdmin } = useAuth();
-  const [patients, setPatients] = useState<Patient[]>([]);
-  const [lastDoc, setLastDoc] = useState<DocumentSnapshot | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const {
+    archivePatients: patients,
+    archiveHasMore: hasMore,
+    archiveLoaded,
+    archiveLoading: loading,
+    archiveLoadingMore: loadingMore,
+    ensureArchiveLoaded,
+    refreshArchive,
+    loadMoreArchive,
+    removeArchivedPatientLocally
+  } = useAppData();
 
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [outcomeFilter, setOutcomeFilter] = useState<ArchiveOutcome | 'ALL'>('ALL');
 
-  const loadInitial = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetchArchivedPatientsPage(null, 20);
-      setPatients(res.patients);
-      setLastDoc(res.lastDoc);
-      setHasMore(res.hasMore);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
+  // Lazy-load archive ONLY on first visit during the session (0 reads on re-entry!)
   useEffect(() => {
-    loadInitial();
-  }, [loadInitial]);
-
-  const handleLoadMore = async () => {
-    if (!hasMore || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const res = await fetchArchivedPatientsPage(lastDoc, 20);
-      setPatients((prev) => {
-        const seen = new Set(prev.map((p) => p.id));
-        const uniqueNew = res.patients.filter((p) => !seen.has(p.id));
-        return [...prev, ...uniqueNew];
-      });
-      setLastDoc(res.lastDoc);
-      setHasMore(res.hasMore);
-    } finally {
-      setLoadingMore(false);
-    }
-  };
+    ensureArchiveLoaded();
+  }, [ensureArchiveLoaded]);
 
   const handleHardDelete = async (p: Patient) => {
     if (!isAdmin || deletingId) return;
@@ -65,7 +40,7 @@ export const ArchivePage: React.FC = () => {
     setDeletingId(p.id);
     try {
       await hardDeletePatientAdmin(p.id);
-      setPatients((prev) => prev.filter((item) => item.id !== p.id));
+      removeArchivedPatientLocally(p.id);
     } finally {
       setDeletingId(null);
     }
@@ -105,18 +80,18 @@ export const ArchivePage: React.FC = () => {
             أرشيف المرضى
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            يتم تحميل الحالات المؤرشفة عند الطلب فقط (20 حالة في كل دفعة) للحفاظ على سرعة التطبيق.
+            يتم تحميل الحالات المؤرشفة عند الطلب (25 حالة في كل دفعة) مع حفظها مؤقتاً خلال الجلسة.
           </p>
         </div>
 
         <button
           type="button"
-          onClick={loadInitial}
+          onClick={() => refreshArchive()}
           disabled={loading}
           className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition"
         >
           <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          تحديث القائمة
+          تحديث
         </button>
       </div>
 
@@ -163,7 +138,7 @@ export const ArchivePage: React.FC = () => {
       </div>
 
       {/* Results */}
-      {loading ? (
+      {loading && !archiveLoaded ? (
         <div className="space-y-3">
           {[1, 2, 3].map((n) => (
             <div
@@ -241,6 +216,7 @@ export const ArchivePage: React.FC = () => {
               <div className="flex items-center gap-2 shrink-0">
                 <Link
                   to={`/patients/${p.id}`}
+                  state={{ from: '/archive' }}
                   className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-brand-50 dark:hover:bg-brand-950/50 text-slate-800 dark:text-slate-100 text-xs font-bold transition"
                 >
                   فتح الملف
@@ -264,11 +240,11 @@ export const ArchivePage: React.FC = () => {
             <div className="flex justify-center pt-2">
               <button
                 type="button"
-                onClick={handleLoadMore}
+                onClick={() => loadMoreArchive()}
                 disabled={loadingMore}
                 className="px-6 py-2.5 rounded-xl bg-brand-700 hover:bg-brand-800 disabled:opacity-60 text-white text-sm font-bold shadow-soft transition"
               >
-                {loadingMore ? 'جاري التحميل...' : 'تحميل المزيد (20 حالة)'}
+                {loadingMore ? 'جاري التحميل...' : 'تحميل المزيد (25 حالة)'}
               </button>
             </div>
           )}

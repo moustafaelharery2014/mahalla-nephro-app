@@ -11,13 +11,9 @@ import {
   Stethoscope,
   UserPlus
 } from 'lucide-react';
-import {
-  subscribeInProgressConsults,
-  subscribeShiftConsults
-} from '../services/firestoreService';
-import { AdmissionType, ConsultRecord, Patient } from '../types';
+import { AdmissionType, Patient } from '../types';
 import { ADMISSION_TYPE_META, ORIGIN_META } from '../utils/constants';
-import { useDepartment } from '../contexts/DepartmentContext';
+import { useAppData } from '../contexts/AppDataContext';
 import { getLabSeverity } from '../utils/numeric';
 import { formatDateArabic } from '../utils/cairoTime';
 import { mergeWardLists } from '../utils/wards';
@@ -28,35 +24,16 @@ export const DashboardPage: React.FC = () => {
     wards,
     activePatients: patients,
     activePatientsLoading: loading,
+    inProgressConsults,
+    todayShiftConsults,
     currentShiftDate
-  } = useDepartment();
-
-  const [inProgressConsults, setInProgressConsults] = useState<ConsultRecord[]>([]);
-  const [todayShiftConsults, setTodayShiftConsults] = useState<ConsultRecord[]>([]);
+  } = useAppData();
 
   const [search, setSearch] = useState('');
   const [selectedWard, setSelectedWard] = useState<string>('ALL');
   const [selectedAdmissionType, setSelectedAdmissionType] = useState<AdmissionType | 'ALL'>('ALL');
   const [collapsedWards, setCollapsedWards] = useState<Record<string, boolean>>({});
   const [addModalOpen, setAddModalOpen] = useState(false);
-
-  // Load ONLY in-progress consults here (active patients are shared via DepartmentContext's single listener)
-  useEffect(() => {
-    const unsubConsults = subscribeInProgressConsults((list) => {
-      setInProgressConsults(list);
-    });
-    return () => {
-      unsubConsults();
-    };
-  }, []);
-
-  // Live 8:00 AM Cairo shift counter for ER consults
-  useEffect(() => {
-    const unsubShift = subscribeShiftConsults(currentShiftDate, (list) => {
-      setTodayShiftConsults(list);
-    });
-    return () => unsubShift();
-  }, [currentShiftDate]);
 
   // Dynamic union of permanent configured department wards + unique wards on currently active patients.
   // Ad-hoc custom wards disappear automatically once all their active patients are archived.

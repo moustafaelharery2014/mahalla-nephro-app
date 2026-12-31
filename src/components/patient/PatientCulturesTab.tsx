@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { Timestamp } from 'firebase/firestore';
 import {
   CheckCircle2,
   Clock,
@@ -22,8 +23,10 @@ import { Modal } from '../Modal';
 interface Props {
   patientId: string;
   cultures: CultureRecord[];
+  onCulturesChange: React.Dispatch<React.SetStateAction<CultureRecord[]>>;
   /** Legacy culture docs saved inside patients/{id}/labs with recordType === 'culture' */
   legacyCultureLabs?: LabRecord[];
+  onLegacyLabDelete?: (labId: string) => void;
 }
 
 const CUSTOM_CULTURE_VALUE = '__custom__';
@@ -55,10 +58,22 @@ const STATUS_META: Record<
   }
 };
 
+function sortCulturesDesc(list: CultureRecord[]): CultureRecord[] {
+  return [...list].sort((a, b) => {
+    const cmp = (b.sampleDate || '').localeCompare(a.sampleDate || '');
+    if (cmp !== 0) return cmp;
+    const ta = a.createdAt?.toMillis?.() ?? 0;
+    const tb = b.createdAt?.toMillis?.() ?? 0;
+    return tb - ta;
+  });
+}
+
 export const PatientCulturesTab: React.FC<Props> = ({
   patientId,
   cultures,
-  legacyCultureLabs = []
+  onCulturesChange,
+  legacyCultureLabs = [],
+  onLegacyLabDelete
 }) => {
   const { profile } = useAuth();
 
@@ -133,10 +148,34 @@ export const PatientCulturesTab: React.FC<Props> = ({
         sensitiveAntibiotics: sensitiveAntibiotics.trim(),
         notes: notes.trim()
       };
+      const nowTs = Timestamp.now();
       if (editingCulture) {
         await updateCultureRecord(patientId, editingCulture.id, payload, profile.displayName);
+        onCulturesChange((prev) =>
+          sortCulturesDesc(
+            prev.map((item) =>
+              item.id === editingCulture.id
+                ? {
+                    ...item,
+                    ...payload,
+                    updatedBy: profile.displayName,
+                    updatedByName: profile.displayName,
+                    updatedAt: nowTs
+                  }
+                : item
+            )
+          )
+        );
       } else {
-        await addCultureRecord(patientId, payload, profile.displayName);
+        const newId = await addCultureRecord(patientId, payload, profile.displayName);
+        const created: CultureRecord = {
+          id: newId,
+          ...payload,
+          updatedBy: profile.displayName,
+          createdAt: nowTs,
+          updatedAt: nowTs
+        };
+        onCulturesChange((prev) => sortCulturesDesc([created, ...prev]));
       }
       setModalOpen(false);
     } catch {
@@ -152,6 +191,7 @@ export const PatientCulturesTab: React.FC<Props> = ({
     setDeletingId(cultureId);
     try {
       await deleteSubcollectionDoc(patientId, 'cultures', cultureId);
+      onCulturesChange((prev) => prev.filter((item) => item.id !== cultureId));
     } finally {
       setDeletingId(null);
     }
@@ -163,6 +203,7 @@ export const PatientCulturesTab: React.FC<Props> = ({
     setDeletingId(labId);
     try {
       await deleteSubcollectionDoc(patientId, 'labs', labId);
+      onLegacyLabDelete?.(labId);
     } finally {
       setDeletingId(null);
     }

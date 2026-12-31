@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Timestamp } from 'firebase/firestore';
 import { Check, Clock, Pencil, PenLine, Plus, Trash2 } from 'lucide-react';
 import {
   ProgressNote,
@@ -36,9 +37,10 @@ import { UnitInput } from '../UnitInput';
 interface Props {
   patientId: string;
   notes: ProgressNote[];
+  onNotesChange: React.Dispatch<React.SetStateAction<ProgressNote[]>>;
 }
 
-export const PatientProgressTab: React.FC<Props> = ({ patientId, notes }) => {
+export const PatientProgressTab: React.FC<Props> = ({ patientId, notes, onNotesChange }) => {
   const { profile } = useAuth();
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -154,10 +156,36 @@ export const PatientProgressTab: React.FC<Props> = ({ patientId, notes }) => {
         plan: plan.trim()
       };
 
+      const nowTs = Timestamp.now();
       if (editingNote) {
         await updateProgressNote(patientId, editingNote.id, payload, profile.displayName);
+        onNotesChange((prev) =>
+          prev
+            .map((item) =>
+              item.id === editingNote.id
+                ? {
+                    ...item,
+                    ...payload,
+                    updatedBy: profile.displayName,
+                    updatedByName: profile.displayName,
+                    updatedAt: nowTs
+                  }
+                : item
+            )
+            .sort((a, b) => (b.dateTime || '').localeCompare(a.dateTime || ''))
+        );
       } else {
-        await addProgressNote(patientId, payload, profile.displayName);
+        const newId = await addProgressNote(patientId, payload, profile.displayName);
+        const created: ProgressNote = {
+          id: newId,
+          ...payload,
+          updatedBy: profile.displayName,
+          createdAt: nowTs,
+          updatedAt: nowTs
+        };
+        onNotesChange((prev) =>
+          [created, ...prev].sort((a, b) => (b.dateTime || '').localeCompare(a.dateTime || ''))
+        );
       }
       setModalOpen(false);
     } catch {
@@ -173,6 +201,7 @@ export const PatientProgressTab: React.FC<Props> = ({ patientId, notes }) => {
     setDeletingId(noteId);
     try {
       await deleteSubcollectionDoc(patientId, 'progressNotes', noteId);
+      onNotesChange((prev) => prev.filter((item) => item.id !== noteId));
     } finally {
       setDeletingId(null);
     }

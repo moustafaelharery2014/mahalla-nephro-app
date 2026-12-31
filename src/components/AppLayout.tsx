@@ -18,11 +18,12 @@ import {
 import { KidneyEmblem } from './KidneyEmblem';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
-import { subscribePendingUsers } from '../services/firestoreService';
+import { useAppData } from '../contexts/AppDataContext';
 
 export const AppLayout: React.FC = () => {
   const { profile, isAdmin, signOut } = useAuth();
   const { theme, toggleTheme } = useTheme();
+  const { pendingUsers, usersLoading } = useAppData();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -30,14 +31,14 @@ export const AppLayout: React.FC = () => {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
 
-  // Admin live pending registration badge + real-time toast banner
-  const [pendingCount, setPendingCount] = useState(0);
+  // Admin live pending registration toast banner (derived from single AppDataContext admin listener)
   const [pendingToast, setPendingToast] = useState<{ uid: string; displayName: string } | null>(
     null
   );
   const initializedPendingRef = useRef(false);
   const seenPendingUidsRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<number | null>(null);
+  const pendingCount = isAdmin ? pendingUsers.length : 0;
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -52,51 +53,48 @@ export const AppLayout: React.FC = () => {
 
   useEffect(() => {
     if (!isAdmin) {
-      setPendingCount(0);
       setPendingToast(null);
       initializedPendingRef.current = false;
       seenPendingUidsRef.current = new Set();
       return;
     }
 
-    const unsub = subscribePendingUsers((pendingList) => {
-      setPendingCount(pendingList.length);
+    if (usersLoading) return;
 
-      if (!initializedPendingRef.current) {
-        // Initial load: record existing pending users without firing a false toast
-        seenPendingUidsRef.current = new Set(pendingList.map((u) => u.uid));
-        initializedPendingRef.current = true;
-        return;
+    if (!initializedPendingRef.current) {
+      // Initial snapshot load: record existing pending users without firing a false toast
+      seenPendingUidsRef.current = new Set(pendingUsers.map((u) => u.uid));
+      initializedPendingRef.current = true;
+      return;
+    }
+
+    const newlyArrived = pendingUsers.find((u) => !seenPendingUidsRef.current.has(u.uid));
+    for (const u of pendingUsers) {
+      seenPendingUidsRef.current.add(u.uid);
+    }
+
+    if (newlyArrived) {
+      setPendingToast({
+        uid: newlyArrived.uid,
+        displayName: newlyArrived.displayName || newlyArrived.username
+      });
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
       }
+      toastTimerRef.current = window.setTimeout(() => {
+        setPendingToast(null);
+      }, 10_000);
+    }
+  }, [isAdmin, usersLoading, pendingUsers]);
 
-      // Check for newly arrived pending registrations in real time
-      const newlyArrived = pendingList.find((u) => !seenPendingUidsRef.current.has(u.uid));
-      for (const u of pendingList) {
-        seenPendingUidsRef.current.add(u.uid);
-      }
-
-      if (newlyArrived) {
-        setPendingToast({
-          uid: newlyArrived.uid,
-          displayName: newlyArrived.displayName || newlyArrived.username
-        });
-        if (toastTimerRef.current) {
-          window.clearTimeout(toastTimerRef.current);
-        }
-        toastTimerRef.current = window.setTimeout(() => {
-          setPendingToast(null);
-        }, 10_000);
-      }
-    });
-
+  useEffect(() => {
     return () => {
-      unsub();
       if (toastTimerRef.current) {
         window.clearTimeout(toastTimerRef.current);
         toastTimerRef.current = null;
       }
     };
-  }, [isAdmin]);
+  }, []);
 
   /**
    * Native Android-like top-level tab navigation:

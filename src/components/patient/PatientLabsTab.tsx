@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { Timestamp } from 'firebase/firestore';
 import {
   ArrowDown,
   ArrowUp,
@@ -39,6 +40,8 @@ import { UnitInput } from '../UnitInput';
 interface Props {
   patient: Patient;
   labs: LabRecord[];
+  onLabsChange: React.Dispatch<React.SetStateAction<LabRecord[]>>;
+  onColumnOrderSaved?: (order: string[]) => void;
 }
 
 type ActiveLabEntryMode = 'panel' | 'urinalysis';
@@ -55,7 +58,22 @@ function normalizeCustomLabValue(raw: string): string {
   return raw.replace(/[٠-٩۰-۹٫]/g, (ch) => ARABIC_DIGIT_MAP[ch] ?? ch);
 }
 
-export const PatientLabsTab: React.FC<Props> = ({ patient, labs }) => {
+function sortLabsDesc(list: LabRecord[]): LabRecord[] {
+  return [...list].sort((a, b) => {
+    const cmp = (b.date || '').localeCompare(a.date || '');
+    if (cmp !== 0) return cmp;
+    const ta = a.createdAt?.toMillis?.() ?? 0;
+    const tb = b.createdAt?.toMillis?.() ?? 0;
+    return tb - ta;
+  });
+}
+
+export const PatientLabsTab: React.FC<Props> = ({
+  patient,
+  labs,
+  onLabsChange,
+  onColumnOrderSaved
+}) => {
   const { profile } = useAuth();
   const patientId = patient.id;
 
@@ -218,7 +236,6 @@ export const PatientLabsTab: React.FC<Props> = ({ patient, labs }) => {
   };
 
   const handleRemoveSessionCustomLab = (name: string) => {
-    // Only remove from session draft if not already saved in historical rows
     const inHistory = patientCustomLabNames.some((n) => n.toLowerCase() === name.toLowerCase());
     if (inHistory) return;
     setSessionCustomNames((prev) => prev.filter((n) => n.toLowerCase() !== name.toLowerCase()));
@@ -273,10 +290,34 @@ export const PatientLabsTab: React.FC<Props> = ({ patient, labs }) => {
         customLabs: cleanedCustomLabs,
         others: legacyOthers.trim()
       };
+      const nowTs = Timestamp.now();
       if (editingLab) {
         await updateLabRecord(patientId, editingLab.id, payload, profile.displayName);
+        onLabsChange((prev) =>
+          sortLabsDesc(
+            prev.map((item) =>
+              item.id === editingLab.id
+                ? {
+                    ...item,
+                    ...payload,
+                    updatedBy: profile.displayName,
+                    updatedByName: profile.displayName,
+                    updatedAt: nowTs
+                  }
+                : item
+            )
+          )
+        );
       } else {
-        await addLabRecord(patientId, payload, profile.displayName);
+        const newId = await addLabRecord(patientId, payload, profile.displayName);
+        const created: LabRecord = {
+          id: newId,
+          ...payload,
+          updatedBy: profile.displayName,
+          createdAt: nowTs,
+          updatedAt: nowTs
+        };
+        onLabsChange((prev) => sortLabsDesc([created, ...prev]));
       }
       setModalOpen(false);
     } catch {
@@ -306,10 +347,34 @@ export const PatientLabsTab: React.FC<Props> = ({ patient, labs }) => {
         urineCasts: urineCasts.trim(),
         urineSummary: urineSummary.trim()
       };
+      const nowTs = Timestamp.now();
       if (editingLab) {
         await updateLabRecord(patientId, editingLab.id, payload, profile.displayName);
+        onLabsChange((prev) =>
+          sortLabsDesc(
+            prev.map((item) =>
+              item.id === editingLab.id
+                ? {
+                    ...item,
+                    ...payload,
+                    updatedBy: profile.displayName,
+                    updatedByName: profile.displayName,
+                    updatedAt: nowTs
+                  }
+                : item
+            )
+          )
+        );
       } else {
-        await addLabRecord(patientId, payload, profile.displayName);
+        const newId = await addLabRecord(patientId, payload, profile.displayName);
+        const created: LabRecord = {
+          id: newId,
+          ...payload,
+          updatedBy: profile.displayName,
+          createdAt: nowTs,
+          updatedAt: nowTs
+        };
+        onLabsChange((prev) => sortLabsDesc([created, ...prev]));
       }
       setModalOpen(false);
     } catch {
@@ -325,6 +390,7 @@ export const PatientLabsTab: React.FC<Props> = ({ patient, labs }) => {
     setDeletingId(labId);
     try {
       await deleteSubcollectionDoc(patientId, 'labs', labId);
+      onLabsChange((prev) => prev.filter((item) => item.id !== labId));
     } finally {
       setDeletingId(null);
     }
@@ -354,11 +420,9 @@ export const PatientLabsTab: React.FC<Props> = ({ patient, labs }) => {
     if (!profile || savingOrder) return;
     setSavingOrder(true);
     try {
-      await updatePatientLabColumnOrder(
-        patientId,
-        draftOrderCols.map((c) => c.id),
-        profile.displayName
-      );
+      const nextOrder = draftOrderCols.map((c) => c.id);
+      await updatePatientLabColumnOrder(patientId, nextOrder, profile.displayName);
+      onColumnOrderSaved?.(nextOrder);
       setOrderModalOpen(false);
     } finally {
       setSavingOrder(false);

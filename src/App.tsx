@@ -3,7 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { isFirebaseConfigured } from './services/firebase';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
-import { DepartmentProvider } from './contexts/DepartmentContext';
+import { AppDataProvider } from './contexts/AppDataContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PwaUpdateBanner } from './components/PwaUpdateBanner';
 import { KidneyEmblem } from './components/KidneyEmblem';
@@ -119,12 +119,12 @@ export const App: React.FC = () => {
     <ErrorBoundary sectionName="التطبيق الرئيسي">
       <ThemeProvider>
         <AuthProvider>
-          <DepartmentProvider>
+          <AppDataProvider>
             <BrowserRouter>
               <PwaUpdateBanner />
               <AppRoutes />
             </BrowserRouter>
-          </DepartmentProvider>
+          </AppDataProvider>
         </AuthProvider>
       </ThemeProvider>
     </ErrorBoundary>

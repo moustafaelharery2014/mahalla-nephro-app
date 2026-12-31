@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { Timestamp } from 'firebase/firestore';
 import { CheckCircle2, Clock, Pencil, Plus, Scan, Trash2 } from 'lucide-react';
 import {
   ImagingContrast,
@@ -24,12 +25,27 @@ import { Modal } from '../Modal';
 interface Props {
   patient: Patient;
   imagingStudies: ImagingRecord[];
+  onImagingChange: React.Dispatch<React.SetStateAction<ImagingRecord[]>>;
 }
 
 const CUSTOM_IMAGING_VALUE = '__custom__';
 const PRIMARY_US_STUDY = 'Pelvi-abdominal & Renal U/S';
 
-export const PatientImagingTab: React.FC<Props> = ({ patient, imagingStudies }) => {
+function sortImagingDesc(list: ImagingRecord[]): ImagingRecord[] {
+  return [...list].sort((a, b) => {
+    const cmp = (b.date || '').localeCompare(a.date || '');
+    if (cmp !== 0) return cmp;
+    const ta = a.createdAt?.toMillis?.() ?? 0;
+    const tb = b.createdAt?.toMillis?.() ?? 0;
+    return tb - ta;
+  });
+}
+
+export const PatientImagingTab: React.FC<Props> = ({
+  patient,
+  imagingStudies,
+  onImagingChange
+}) => {
   const { profile } = useAuth();
   const patientId = patient.id;
 
@@ -106,10 +122,34 @@ export const PatientImagingTab: React.FC<Props> = ({ patient, imagingStudies }) 
         status,
         findings: findings.trim()
       };
+      const nowTs = Timestamp.now();
       if (editingStudy) {
         await updateImagingRecord(patientId, editingStudy.id, payload, profile.displayName);
+        onImagingChange((prev) =>
+          sortImagingDesc(
+            prev.map((item) =>
+              item.id === editingStudy.id
+                ? {
+                    ...item,
+                    ...payload,
+                    updatedBy: profile.displayName,
+                    updatedByName: profile.displayName,
+                    updatedAt: nowTs
+                  }
+                : item
+            )
+          )
+        );
       } else {
-        await addImagingRecord(patientId, payload, profile.displayName);
+        const newId = await addImagingRecord(patientId, payload, profile.displayName);
+        const created: ImagingRecord = {
+          id: newId,
+          ...payload,
+          updatedBy: profile.displayName,
+          createdAt: nowTs,
+          updatedAt: nowTs
+        };
+        onImagingChange((prev) => sortImagingDesc([created, ...prev]));
       }
       setModalOpen(false);
     } catch {
@@ -125,6 +165,7 @@ export const PatientImagingTab: React.FC<Props> = ({ patient, imagingStudies }) 
     setDeletingId(studyId);
     try {
       await deleteSubcollectionDoc(patientId, 'imaging', studyId);
+      onImagingChange((prev) => prev.filter((item) => item.id !== studyId));
     } finally {
       setDeletingId(null);
     }

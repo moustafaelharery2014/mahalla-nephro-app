@@ -14,12 +14,11 @@ import {
   Users
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { useDepartment } from '../contexts/DepartmentContext';
+import { useAppData } from '../contexts/AppDataContext';
 import {
   deleteUserProfileAdmin,
   exportFullDepartmentBackup,
   saveDepartmentWards,
-  subscribeAllUsers,
   updateUserRole,
   updateUserStatus
 } from '../services/firestoreService';
@@ -31,10 +30,8 @@ import { Modal } from '../components/Modal';
 
 export const AdminPage: React.FC = () => {
   const { profile, isAdmin } = useAuth();
-  const { wards } = useDepartment();
+  const { wards, setWardsLocally, allUsers: users, usersLoading: loadingUsers } = useAppData();
 
-  const [users, setUsers] = useState<UserProfile[]>([]);
-  const [loadingUsers, setLoadingUsers] = useState(true);
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [userToDelete, setUserToDelete] = useState<UserProfile | null>(null);
 
@@ -48,18 +45,6 @@ export const AdminPage: React.FC = () => {
   useEffect(() => {
     setEditableWards(wards);
   }, [wards]);
-
-  useEffect(() => {
-    if (!isAdmin) return;
-    const unsub = subscribeAllUsers(
-      (list) => {
-        setUsers(list);
-        setLoadingUsers(false);
-      },
-      () => setLoadingUsers(false)
-    );
-    return () => unsub();
-  }, [isAdmin]);
 
   if (!isAdmin) {
     return (
@@ -151,7 +136,8 @@ export const AdminPage: React.FC = () => {
     if (savingWards || !profile) return;
     setSavingWards(true);
     try {
-      await saveDepartmentWards(editableWards, profile.displayName);
+      const saved = await saveDepartmentWards(editableWards, profile.displayName);
+      setWardsLocally(saved);
       showToast('ok', 'تم حفظ قائمة الأقسام والعنايات بنجاح.');
     } catch {
       showToast('err', 'تعذر حفظ قائمة الأقسام.');

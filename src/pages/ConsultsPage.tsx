@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -16,8 +16,6 @@ import {
   convertConsultToPatient,
   createConsult,
   hardDeleteConsultAdmin,
-  subscribeInProgressConsults,
-  subscribeShiftConsults,
   updateConsultDetails
 } from '../services/firestoreService';
 import { AdmissionType, ConsultRecord, ConsultType, PatientSex } from '../types';
@@ -25,7 +23,7 @@ import { ADMISSION_TYPE_META, CONSULT_CLOSE_OUTCOMES } from '../utils/constants'
 import { formatTimestampCairo, getPreviousShiftDate } from '../utils/cairoTime';
 import { normalizeNumericInput, parseNumericValue } from '../utils/numeric';
 import { useAuth } from '../contexts/AuthContext';
-import { useDepartment } from '../contexts/DepartmentContext';
+import { useAppData } from '../contexts/AppDataContext';
 import { Modal } from '../components/Modal';
 import { WardSelector } from '../components/WardSelector';
 import { UnitInput } from '../components/UnitInput';
@@ -34,13 +32,16 @@ import { resolveWardSelection } from '../utils/wards';
 
 export const ConsultsPage: React.FC = () => {
   const { profile, isAdmin } = useAuth();
-  const { availableWards, currentShiftDate } = useDepartment();
+  const {
+    availableWards,
+    currentShiftDate,
+    inProgressConsults: inProgress,
+    inProgressConsultsLoading: loading,
+    todayShiftConsults
+  } = useAppData();
   const navigate = useNavigate();
 
   const [activeTab, setActiveTab] = useState<ConsultType>('er');
-  const [inProgress, setInProgress] = useState<ConsultRecord[]>([]);
-  const [todayShiftConsults, setTodayShiftConsults] = useState<ConsultRecord[]>([]);
-  const [loading, setLoading] = useState(true);
 
   // Add / Edit consult modal
   const [formOpen, setFormOpen] = useState(false);
@@ -89,24 +90,6 @@ export const ConsultsPage: React.FC = () => {
   const [closing, setClosing] = useState(false);
 
   const [deletingId, setDeletingId] = useState<string | null>(null);
-
-  useEffect(() => {
-    const unsub1 = subscribeInProgressConsults(
-      (list) => {
-        setInProgress(list);
-        setLoading(false);
-      },
-      () => setLoading(false)
-    );
-    return () => unsub1();
-  }, []);
-
-  useEffect(() => {
-    const unsub2 = subscribeShiftConsults(currentShiftDate, (list) => {
-      setTodayShiftConsults(list);
-    });
-    return () => unsub2();
-  }, [currentShiftDate]);
 
   const erOpen = useMemo(
     () => inProgress.filter((c) => c.consultType === 'er'),

@@ -3,6 +3,7 @@ import {
   arrayUnion,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   DocumentSnapshot,
   getDoc,
@@ -45,53 +46,46 @@ import { mergeWardLists, normalizeWardName } from '../utils/wards';
 import { requireDb } from './firebase';
 
 // ============================================================================
-// Department Settings (Wards / ICUs)
+// Department Settings (Wards / ICUs) — One-Time Cached Read (No onSnapshot)
 // ============================================================================
 
-export function subscribeDepartmentSettings(
-  onData: (settings: DepartmentSettings) => void,
-  onError?: (err: Error) => void
-): Unsubscribe {
+export async function fetchDepartmentSettingsOnce(): Promise<DepartmentSettings> {
   const db = requireDb();
-  const ref = doc(db, 'settings', 'department');
-  return onSnapshot(
-    ref,
-    (snap) => {
-      if (snap.exists()) {
-        const data = snap.data();
-        const rawWards =
-          Array.isArray(data.wards) && data.wards.length > 0
-            ? (data.wards as string[])
-            : DEFAULT_WARDS;
-        const wards = mergeWardLists(rawWards);
-        onData({
-          wards: wards.length > 0 ? wards : DEFAULT_WARDS,
-          updatedBy: data.updatedBy,
-          updatedAt: data.updatedAt ?? null
-        });
-      } else {
-        onData({ wards: DEFAULT_WARDS });
-      }
-    },
-    (err) => {
-      onError?.(err);
-      onData({ wards: DEFAULT_WARDS });
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'department'));
+    if (snap.exists()) {
+      const data = snap.data();
+      const rawWards =
+        Array.isArray(data.wards) && data.wards.length > 0
+          ? (data.wards as string[])
+          : DEFAULT_WARDS;
+      const wards = mergeWardLists(rawWards);
+      return {
+        wards: wards.length > 0 ? wards : DEFAULT_WARDS,
+        updatedBy: data.updatedBy,
+        updatedAt: data.updatedAt ?? null
+      };
     }
-  );
+    return { wards: DEFAULT_WARDS };
+  } catch {
+    return { wards: DEFAULT_WARDS };
+  }
 }
 
-export async function saveDepartmentWards(wards: string[], actorName: string): Promise<void> {
+export async function saveDepartmentWards(wards: string[], actorName: string): Promise<string[]> {
   const db = requireDb();
   const cleaned = mergeWardLists(wards);
+  const finalWards = cleaned.length > 0 ? cleaned : DEFAULT_WARDS;
   await setDoc(
     doc(db, 'settings', 'department'),
     {
-      wards: cleaned.length > 0 ? cleaned : DEFAULT_WARDS,
+      wards: finalWards,
       updatedBy: actorName,
       updatedAt: serverTimestamp()
     },
     { merge: true }
   );
+  return finalWards;
 }
 
 // ============================================================================
@@ -131,38 +125,6 @@ export function subscribeAllUsers(
         if (sw !== 0) return sw;
         if (a.role !== b.role) return a.role === 'admin' ? -1 : 1;
         return a.displayName.localeCompare(b.displayName, 'ar');
-      });
-      onData(list);
-    },
-    (err) => onError?.(err)
-  );
-}
-
-export function subscribePendingUsers(
-  onData: (pendingUsers: UserProfile[]) => void,
-  onError?: (err: Error) => void
-): Unsubscribe {
-  const db = requireDb();
-  const q = query(collection(db, 'users'), where('status', '==', 'pending'));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list: UserProfile[] = snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          uid: data.uid ?? d.id,
-          displayName: data.displayName ?? '',
-          username: data.username ?? '',
-          role: (data.role as UserRole) ?? 'member',
-          status: (data.status as UserStatus) ?? 'pending',
-          createdAt: data.createdAt ?? null,
-          updatedAt: data.updatedAt ?? null
-        };
-      });
-      list.sort((a, b) => {
-        const ta = a.createdAt?.toMillis?.() ?? 0;
-        const tb = b.createdAt?.toMillis?.() ?? 0;
-        return tb - ta;
       });
       onData(list);
     },
@@ -282,23 +244,11 @@ export function subscribeActivePatients(
   );
 }
 
-export function subscribePatientById(
-  patientId: string,
-  onData: (patient: Patient | null) => void,
-  onError?: (err: Error) => void
-): Unsubscribe {
+export async function fetchPatientByIdOnce(patientId: string): Promise<Patient | null> {
   const db = requireDb();
-  return onSnapshot(
-    doc(db, 'patients', patientId),
-    (snap) => {
-      if (!snap.exists()) {
-        onData(null);
-        return;
-      }
-      onData(mapPatientDoc(snap.id, snap.data()));
-    },
-    (err) => onError?.(err)
-  );
+  const snap = await getDoc(doc(db, 'patients', patientId));
+  if (!snap.exists()) return null;
+  return mapPatientDoc(snap.id, snap.data());
 }
 
 export interface ArchivedPageResult {
@@ -308,17 +258,18 @@ export interface ArchivedPageResult {
 }
 
 /**
- * Lazily loads archived patients 20 at a time ONLY when Archive tab is opened.
- * Falls back cleanly if composite index (status + archivedAt) has not yet been deployed.
+ * Lazily loads archived patients 25 at a time ONLY when Archive tab is opened.
+ * Uses `where('archivedAt', '!=', null)` + `orderBy('archivedAt', 'desc')` on the SAME field
+ * so Firestore's automatic single-field index is used (ZERO composite indexes required).
  */
 export async function fetchArchivedPatientsPage(
   cursor?: DocumentSnapshot | null,
-  pageSize = 20
+  pageSize = 25
 ): Promise<ArchivedPageResult> {
   const db = requireDb();
   try {
     const constraints = [
-      where('status', '==', 'archived'),
+      where('archivedAt', '!=', null),
       orderBy('archivedAt', 'desc'),
       ...(cursor ? [startAfter(cursor)] : []),
       limit(pageSize + 1)
@@ -326,13 +277,16 @@ export async function fetchArchivedPatientsPage(
     const snap = await getDocs(query(collection(db, 'patients'), ...constraints));
     const hasMore = snap.docs.length > pageSize;
     const slice = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const patients = slice
+      .map((d) => mapPatientDoc(d.id, d.data()))
+      .filter((p) => p.status === 'archived');
     return {
-      patients: slice.map((d) => mapPatientDoc(d.id, d.data())),
+      patients,
       lastDoc: slice.length > 0 ? slice[slice.length - 1] : null,
       hasMore
     };
   } catch {
-    // Fallback without orderBy when composite index isn't provisioned yet
+    // Defensive fallback sorted strictly client-side (no composite index)
     const snap = await getDocs(
       query(collection(db, 'patients'), where('status', '==', 'archived'))
     );
@@ -503,6 +457,7 @@ export async function restoreArchivedPatient(
   await updateDoc(doc(db, 'patients', patientId), {
     status: 'active',
     ward: normalizedWard,
+    archivedAt: deleteField(),
     ...(bedOrRoom !== undefined ? { bedOrRoom: bedOrRoom.trim() } : {}),
     updatedBy: actorName,
     updatedAt: serverTimestamp()
@@ -535,50 +490,41 @@ export async function hardDeletePatientAdmin(patientId: string): Promise<void> {
 
 // ============================================================================
 // Subcollection 1: Daily Progress Notes (patients/{id}/progressNotes)
+// One-time lazy fetch via getDocs (sorted client-side, zero snapshot churn)
 // ============================================================================
 
-export function subscribeProgressNotes(
-  patientId: string,
-  onData: (notes: ProgressNote[]) => void,
-  onError?: (err: Error) => void
-): Unsubscribe {
+export async function fetchProgressNotesOnce(patientId: string): Promise<ProgressNote[]> {
   const db = requireDb();
-  const q = query(collection(db, 'patients', patientId, 'progressNotes'));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list: ProgressNote[] = snap.docs.map((d) => {
-        const data = d.data();
-        const vitals = data.vitals as ProgressNote['vitals'] | undefined;
-        return {
-          id: d.id,
-          dateTime: String(data.dateTime ?? ''),
-          shiftDate: String(data.shiftDate ?? ''),
-          volumeStatus: data.volumeStatus,
-          urineOutput: data.urineOutput,
-          vascularAccess: data.vascularAccess,
-          quickFlags: Array.isArray(data.quickFlags) ? data.quickFlags : [],
-          ...(vitals ? { vitals } : {}),
-          assessment: String(data.assessment ?? ''),
-          plan: String(data.plan ?? ''),
-          updatedBy: String(data.updatedBy ?? ''),
-          updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
-          updatedAt: data.updatedAt ?? null,
-          createdAt: data.createdAt ?? null
-        };
-      });
-      list.sort((a, b) => (b.dateTime || '').localeCompare(a.dateTime || ''));
-      onData(list);
-    },
-    (err) => onError?.(err)
-  );
+  const snap = await getDocs(collection(db, 'patients', patientId, 'progressNotes'));
+  const list: ProgressNote[] = snap.docs.map((d) => {
+    const data = d.data();
+    const vitals = data.vitals as ProgressNote['vitals'] | undefined;
+    return {
+      id: d.id,
+      dateTime: String(data.dateTime ?? ''),
+      shiftDate: String(data.shiftDate ?? ''),
+      volumeStatus: data.volumeStatus,
+      urineOutput: data.urineOutput,
+      vascularAccess: data.vascularAccess,
+      quickFlags: Array.isArray(data.quickFlags) ? data.quickFlags : [],
+      ...(vitals ? { vitals } : {}),
+      assessment: String(data.assessment ?? ''),
+      plan: String(data.plan ?? ''),
+      updatedBy: String(data.updatedBy ?? ''),
+      updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
+      updatedAt: data.updatedAt ?? null,
+      createdAt: data.createdAt ?? null
+    };
+  });
+  list.sort((a, b) => (b.dateTime || '').localeCompare(a.dateTime || ''));
+  return list;
 }
 
 export async function addProgressNote(
   patientId: string,
   note: Omit<ProgressNote, 'id' | 'updatedBy' | 'updatedByName' | 'updatedAt' | 'createdAt'>,
   actorName: string
-): Promise<void> {
+): Promise<string> {
   const db = requireDb();
   const batch = writeBatch(db);
   const noteRef = doc(collection(db, 'patients', patientId, 'progressNotes'));
@@ -589,7 +535,7 @@ export async function addProgressNote(
     updatedAt: serverTimestamp()
   });
 
-  // Update patient header's daily shift indicator atomically (+ RBS snapshot if recorded)
+  // Update patient header's daily shift indicator atomically using dot-notation (0 extra getDoc reads)
   const patientRef = doc(db, 'patients', patientId);
   const parsedRbs = parseNumericValue(note.vitals?.rbs);
   const patientPatch: Record<string, unknown> = {
@@ -600,13 +546,12 @@ export async function addProgressNote(
   };
 
   if (parsedRbs !== null) {
-    const existingSnap = await getDoc(patientRef);
-    const prevLatest = (existingSnap.data()?.latestLabs as Record<string, unknown>) ?? {};
-    patientPatch.latestLabs = { ...prevLatest, rbs: parsedRbs };
+    patientPatch['latestLabs.rbs'] = parsedRbs;
   }
 
   batch.update(patientRef, patientPatch);
   await batch.commit();
+  return noteRef.id;
 }
 
 export async function updateProgressNote(
@@ -628,10 +573,8 @@ export async function updateProgressNote(
   const parsedRbs = parseNumericValue(note.vitals?.rbs);
   if (parsedRbs !== null) {
     const patientRef = doc(db, 'patients', patientId);
-    const existingSnap = await getDoc(patientRef);
-    const prevLatest = (existingSnap.data()?.latestLabs as Record<string, unknown>) ?? {};
     batch.update(patientRef, {
-      latestLabs: { ...prevLatest, rbs: parsedRbs },
+      'latestLabs.rbs': parsedRbs,
       updatedBy: actorName,
       updatedAt: serverTimestamp()
     });
@@ -655,48 +598,38 @@ export const deleteSubcollectionDocAdmin = deleteSubcollectionDoc;
 // Subcollection 2: Drug Sheet (patients/{id}/drugs)
 // ============================================================================
 
-export function subscribeDrugs(
-  patientId: string,
-  onData: (drugs: DrugRecord[]) => void,
-  onError?: (err: Error) => void
-): Unsubscribe {
+export async function fetchDrugsOnce(patientId: string): Promise<DrugRecord[]> {
   const db = requireDb();
-  const q = query(collection(db, 'patients', patientId, 'drugs'));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list: DrugRecord[] = snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          name: String(data.name ?? ''),
-          dose: String(data.dose ?? ''),
-          route: String(data.route ?? ''),
-          frequency: String(data.frequency ?? ''),
-          notes: String(data.notes ?? ''),
-          status: (data.status as DrugRecord['status']) ?? 'active',
-          startedAt: String(data.startedAt ?? ''),
-          stoppedAt: data.stoppedAt ?? null,
-          stoppedBy: data.stoppedBy ?? null,
-          adjustedAt: data.adjustedAt ?? null,
-          adjustedBy: data.adjustedBy ?? null,
-          adjustmentNote: data.adjustmentNote ?? null,
-          previousMedicationId: data.previousMedicationId ?? null,
-          updatedBy: String(data.updatedBy ?? ''),
-          updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
-          updatedAt: data.updatedAt ?? null,
-          createdAt: data.createdAt ?? null
-        };
-      });
-      list.sort((a, b) => {
-        const ta = a.createdAt?.toMillis?.() ?? 0;
-        const tb = b.createdAt?.toMillis?.() ?? 0;
-        return tb - ta;
-      });
-      onData(list);
-    },
-    (err) => onError?.(err)
-  );
+  const snap = await getDocs(collection(db, 'patients', patientId, 'drugs'));
+  const list: DrugRecord[] = snap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      name: String(data.name ?? ''),
+      dose: String(data.dose ?? ''),
+      route: String(data.route ?? ''),
+      frequency: String(data.frequency ?? ''),
+      notes: String(data.notes ?? ''),
+      status: (data.status as DrugRecord['status']) ?? 'active',
+      startedAt: String(data.startedAt ?? ''),
+      stoppedAt: data.stoppedAt ?? null,
+      stoppedBy: data.stoppedBy ?? null,
+      adjustedAt: data.adjustedAt ?? null,
+      adjustedBy: data.adjustedBy ?? null,
+      adjustmentNote: data.adjustmentNote ?? null,
+      previousMedicationId: data.previousMedicationId ?? null,
+      updatedBy: String(data.updatedBy ?? ''),
+      updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
+      updatedAt: data.updatedAt ?? null,
+      createdAt: data.createdAt ?? null
+    };
+  });
+  list.sort((a, b) => {
+    const ta = a.createdAt?.toMillis?.() ?? 0;
+    const tb = b.createdAt?.toMillis?.() ?? 0;
+    return tb - ta;
+  });
+  return list;
 }
 
 export type NewDrugInput = Omit<
@@ -719,9 +652,9 @@ export async function addDrug(
   patientId: string,
   input: NewDrugInput,
   actorName: string
-): Promise<void> {
+): Promise<string> {
   const db = requireDb();
-  await addDoc(collection(db, 'patients', patientId, 'drugs'), {
+  const ref = await addDoc(collection(db, 'patients', patientId, 'drugs'), {
     ...input,
     status: 'active',
     stoppedAt: null,
@@ -730,6 +663,7 @@ export async function addDrug(
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   });
+  return ref.id;
 }
 
 /**
@@ -760,7 +694,7 @@ export async function adjustDrugDoseBatch(
   oldDrug: DrugRecord,
   nextInput: NewDrugInput,
   actorName: string
-): Promise<void> {
+): Promise<{ newId: string; todayCairo: string; adjustmentNote: string }> {
   const db = requireDb();
   const todayCairo = getCairoDateString();
   const batch = writeBatch(db);
@@ -801,6 +735,7 @@ export async function adjustDrugDoseBatch(
   });
 
   await batch.commit();
+  return { newId: newRef.id, todayCairo, adjustmentNote };
 }
 
 export async function stopDrug(
@@ -837,85 +772,75 @@ export async function resumeDrug(
 }
 
 // ============================================================================
-// Subcollection 3: Labs, Urinalysis & Cultures (patients/{id}/labs)
+// Subcollection 3: Labs & Urinalysis (patients/{id}/labs)
 // ============================================================================
 
-export function subscribeLabs(
-  patientId: string,
-  onData: (labs: LabRecord[]) => void,
-  onError?: (err: Error) => void
-): Unsubscribe {
+export async function fetchLabsOnce(patientId: string): Promise<LabRecord[]> {
   const db = requireDb();
-  const q = query(collection(db, 'patients', patientId, 'labs'));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list: LabRecord[] = snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          recordType: (data.recordType as LabRecord['recordType']) ?? 'panel',
-          date: String(data.date ?? ''),
-          cr: data.cr ?? '',
-          urea: data.urea ?? '',
-          rbs: data.rbs ?? '',
-          na: data.na ?? '',
-          k: data.k ?? '',
-          ca: data.ca ?? '',
-          po4: data.po4 ?? '',
-          pth: data.pth ?? '',
-          hb: data.hb ?? '',
-          tlc: data.tlc ?? '',
-          plt: data.plt ?? '',
-          ph: data.ph ?? '',
-          hco3: data.hco3 ?? '',
-          pco2: data.pco2 ?? '',
-          ...(data.customLabs && typeof data.customLabs === 'object'
-            ? {
-                customLabs: Object.fromEntries(
-                  Object.entries(data.customLabs as Record<string, unknown>).map(([k, v]) => [
-                    k,
-                    v === null || v === undefined ? '' : String(v)
-                  ])
-                )
-              }
-            : {}),
-          others: data.others ?? '',
-          urineSummary: data.urineSummary ?? '',
-          urineProtein: data.urineProtein ?? '',
-          urineRbc: data.urineRbc ?? '',
-          urinePus: data.urinePus ?? '',
-          urineCasts: data.urineCasts ?? '',
-          cultureSpecimen: data.cultureSpecimen ?? '',
-          cultureOrganism: data.cultureOrganism ?? '',
-          cultureSensitivity: data.cultureSensitivity ?? '',
-          updatedBy: String(data.updatedBy ?? ''),
-          updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
-          updatedAt: data.updatedAt ?? null,
-          createdAt: data.createdAt ?? null
-        };
-      });
-      // Sort chronologically descending (newest first)
-      list.sort((a, b) => {
-        const cmp = (b.date || '').localeCompare(a.date || '');
-        if (cmp !== 0) return cmp;
-        const ta = a.createdAt?.toMillis?.() ?? 0;
-        const tb = b.createdAt?.toMillis?.() ?? 0;
-        return tb - ta;
-      });
-      onData(list);
-    },
-    (err) => onError?.(err)
-  );
+  const snap = await getDocs(collection(db, 'patients', patientId, 'labs'));
+  const list: LabRecord[] = snap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      recordType: (data.recordType as LabRecord['recordType']) ?? 'panel',
+      date: String(data.date ?? ''),
+      cr: data.cr ?? '',
+      urea: data.urea ?? '',
+      rbs: data.rbs ?? '',
+      na: data.na ?? '',
+      k: data.k ?? '',
+      ca: data.ca ?? '',
+      po4: data.po4 ?? '',
+      pth: data.pth ?? '',
+      hb: data.hb ?? '',
+      tlc: data.tlc ?? '',
+      plt: data.plt ?? '',
+      ph: data.ph ?? '',
+      hco3: data.hco3 ?? '',
+      pco2: data.pco2 ?? '',
+      ...(data.customLabs && typeof data.customLabs === 'object'
+        ? {
+            customLabs: Object.fromEntries(
+              Object.entries(data.customLabs as Record<string, unknown>).map(([k, v]) => [
+                k,
+                v === null || v === undefined ? '' : String(v)
+              ])
+            )
+          }
+        : {}),
+      others: data.others ?? '',
+      urineSummary: data.urineSummary ?? '',
+      urineProtein: data.urineProtein ?? '',
+      urineRbc: data.urineRbc ?? '',
+      urinePus: data.urinePus ?? '',
+      urineCasts: data.urineCasts ?? '',
+      cultureSpecimen: data.cultureSpecimen ?? '',
+      cultureOrganism: data.cultureOrganism ?? '',
+      cultureSensitivity: data.cultureSensitivity ?? '',
+      updatedBy: String(data.updatedBy ?? ''),
+      updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
+      updatedAt: data.updatedAt ?? null,
+      createdAt: data.createdAt ?? null
+    };
+  });
+  // Sort chronologically descending (newest first) client-side
+  list.sort((a, b) => {
+    const cmp = (b.date || '').localeCompare(a.date || '');
+    if (cmp !== 0) return cmp;
+    const ta = a.createdAt?.toMillis?.() ?? 0;
+    const tb = b.createdAt?.toMillis?.() ?? 0;
+    return tb - ta;
+  });
+  return list;
 }
 
-function extractLatestLabsPatch(
+function extractLatestLabsDotPatch(
   input: Omit<LabRecord, 'id' | 'updatedBy' | 'updatedByName' | 'updatedAt' | 'createdAt'>
 ): Record<string, number | string> {
-  const latestLabs: Record<string, number | string> = { date: input.date };
+  const dotPatch: Record<string, number | string> = {};
   const mapNumeric = (key: string, val?: string) => {
     const parsed = parseNumericValue(val);
-    if (parsed !== null) latestLabs[key] = parsed;
+    if (parsed !== null) dotPatch[`latestLabs.${key}`] = parsed;
   };
   mapNumeric('cr', input.cr);
   mapNumeric('urea', input.urea);
@@ -926,14 +851,17 @@ function extractLatestLabsPatch(
   mapNumeric('ph', input.ph);
   mapNumeric('hco3', input.hco3);
   mapNumeric('pco2', input.pco2);
-  return latestLabs;
+  if (Object.keys(dotPatch).length > 0 && input.date) {
+    dotPatch['latestLabs.date'] = input.date;
+  }
+  return dotPatch;
 }
 
 export async function addLabRecord(
   patientId: string,
   input: Omit<LabRecord, 'id' | 'updatedBy' | 'updatedByName' | 'updatedAt' | 'createdAt'>,
   actorName: string
-): Promise<void> {
+): Promise<string> {
   const db = requireDb();
   const batch = writeBatch(db);
   const labRef = doc(collection(db, 'patients', patientId, 'labs'));
@@ -944,15 +872,12 @@ export async function addLabRecord(
     updatedAt: serverTimestamp()
   });
 
-  // Snapshot key latest labs on patient header for quick calculators pre-fill
+  // Update patient header latestLabs via dot-notation (0 extra getDoc reads)
   if (input.recordType === 'panel') {
-    const latestLabs = extractLatestLabsPatch(input);
-    if (Object.keys(latestLabs).length > 1) {
-      const pRef = doc(db, 'patients', patientId);
-      const existingSnap = await getDoc(pRef);
-      const prevLatest = (existingSnap.data()?.latestLabs as Record<string, unknown>) ?? {};
-      batch.update(pRef, {
-        latestLabs: { ...prevLatest, ...latestLabs },
+    const dotPatch = extractLatestLabsDotPatch(input);
+    if (Object.keys(dotPatch).length > 0) {
+      batch.update(doc(db, 'patients', patientId), {
+        ...dotPatch,
         updatedBy: actorName,
         updatedAt: serverTimestamp()
       });
@@ -960,6 +885,7 @@ export async function addLabRecord(
   }
 
   await batch.commit();
+  return labRef.id;
 }
 
 export async function updateLabRecord(
@@ -979,13 +905,10 @@ export async function updateLabRecord(
   });
 
   if (input.recordType === 'panel') {
-    const latestLabs = extractLatestLabsPatch(input);
-    if (Object.keys(latestLabs).length > 1) {
-      const pRef = doc(db, 'patients', patientId);
-      const existingSnap = await getDoc(pRef);
-      const prevLatest = (existingSnap.data()?.latestLabs as Record<string, unknown>) ?? {};
-      batch.update(pRef, {
-        latestLabs: { ...prevLatest, ...latestLabs },
+    const dotPatch = extractLatestLabsDotPatch(input);
+    if (Object.keys(dotPatch).length > 0) {
+      batch.update(doc(db, 'patients', patientId), {
+        ...dotPatch,
         updatedBy: actorName,
         updatedAt: serverTimestamp()
       });
@@ -999,54 +922,44 @@ export async function updateLabRecord(
 // Subcollection 4: Hemodialysis Sessions (patients/{id}/hdSessions)
 // ============================================================================
 
-export function subscribeHdSessions(
-  patientId: string,
-  onData: (sessions: HdSession[]) => void,
-  onError?: (err: Error) => void
-): Unsubscribe {
+export async function fetchHdSessionsOnce(patientId: string): Promise<HdSession[]> {
   const db = requireDb();
-  const q = query(collection(db, 'patients', patientId, 'hdSessions'));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list: HdSession[] = snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          date: String(data.date ?? ''),
-          duration: String(data.duration ?? ''),
-          uf: String(data.uf ?? ''),
-          remarks: String(data.remarks ?? ''),
-          totalDurationHrs:
-            typeof data.totalDurationHrs === 'number' ? data.totalDurationHrs : null,
-          totalUfLiters: typeof data.totalUfLiters === 'number' ? data.totalUfLiters : null,
-          isoUfIncluded: Boolean(data.isoUfIncluded),
-          isoUfDurationHrs:
-            typeof data.isoUfDurationHrs === 'number' ? data.isoUfDurationHrs : null,
-          isoUfLiters: typeof data.isoUfLiters === 'number' ? data.isoUfLiters : null,
-          vascularAccessType: (data.vascularAccessType as HdSession['vascularAccessType']) ?? '',
-          vascularAccessSide: (data.vascularAccessSide as HdSession['vascularAccessSide']) ?? '',
-          accessInsertionDate: data.accessInsertionDate ? String(data.accessInsertionDate) : '',
-          accessNotes: data.accessNotes ? String(data.accessNotes) : '',
-          anticoagulation: (data.anticoagulation as HdSession['anticoagulation']) ?? '',
-          anticoagulationNote: data.anticoagulationNote ? String(data.anticoagulationNote) : '',
-          updatedBy: String(data.updatedBy ?? ''),
-          updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
-          updatedAt: data.updatedAt ?? null,
-          createdAt: data.createdAt ?? null
-        };
-      });
-      list.sort((a, b) => {
-        const cmp = (b.date || '').localeCompare(a.date || '');
-        if (cmp !== 0) return cmp;
-        const ta = a.createdAt?.toMillis?.() ?? 0;
-        const tb = b.createdAt?.toMillis?.() ?? 0;
-        return tb - ta;
-      });
-      onData(list);
-    },
-    (err) => onError?.(err)
-  );
+  const snap = await getDocs(collection(db, 'patients', patientId, 'hdSessions'));
+  const list: HdSession[] = snap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      date: String(data.date ?? ''),
+      duration: String(data.duration ?? ''),
+      uf: String(data.uf ?? ''),
+      remarks: String(data.remarks ?? ''),
+      totalDurationHrs:
+        typeof data.totalDurationHrs === 'number' ? data.totalDurationHrs : null,
+      totalUfLiters: typeof data.totalUfLiters === 'number' ? data.totalUfLiters : null,
+      isoUfIncluded: Boolean(data.isoUfIncluded),
+      isoUfDurationHrs:
+        typeof data.isoUfDurationHrs === 'number' ? data.isoUfDurationHrs : null,
+      isoUfLiters: typeof data.isoUfLiters === 'number' ? data.isoUfLiters : null,
+      vascularAccessType: (data.vascularAccessType as HdSession['vascularAccessType']) ?? '',
+      vascularAccessSide: (data.vascularAccessSide as HdSession['vascularAccessSide']) ?? '',
+      accessInsertionDate: data.accessInsertionDate ? String(data.accessInsertionDate) : '',
+      accessNotes: data.accessNotes ? String(data.accessNotes) : '',
+      anticoagulation: (data.anticoagulation as HdSession['anticoagulation']) ?? '',
+      anticoagulationNote: data.anticoagulationNote ? String(data.anticoagulationNote) : '',
+      updatedBy: String(data.updatedBy ?? ''),
+      updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
+      updatedAt: data.updatedAt ?? null,
+      createdAt: data.createdAt ?? null
+    };
+  });
+  list.sort((a, b) => {
+    const cmp = (b.date || '').localeCompare(a.date || '');
+    if (cmp !== 0) return cmp;
+    const ta = a.createdAt?.toMillis?.() ?? 0;
+    const tb = b.createdAt?.toMillis?.() ?? 0;
+    return tb - ta;
+  });
+  return list;
 }
 
 export type HdSessionInput = Omit<
@@ -1058,14 +971,15 @@ export async function addHdSession(
   patientId: string,
   input: HdSessionInput,
   actorName: string
-): Promise<void> {
+): Promise<string> {
   const db = requireDb();
-  await addDoc(collection(db, 'patients', patientId, 'hdSessions'), {
+  const ref = await addDoc(collection(db, 'patients', patientId, 'hdSessions'), {
     ...input,
     updatedBy: actorName,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   });
+  return ref.id;
 }
 
 export async function updateHdSession(
@@ -1087,43 +1001,33 @@ export async function updateHdSession(
 // Subcollection 5: Cultures & Sensitivity (patients/{id}/cultures)
 // ============================================================================
 
-export function subscribeCultures(
-  patientId: string,
-  onData: (cultures: CultureRecord[]) => void,
-  onError?: (err: Error) => void
-): Unsubscribe {
+export async function fetchCulturesOnce(patientId: string): Promise<CultureRecord[]> {
   const db = requireDb();
-  const q = query(collection(db, 'patients', patientId, 'cultures'));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list: CultureRecord[] = snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          cultureName: String(data.cultureName ?? ''),
-          sampleDate: String(data.sampleDate ?? ''),
-          status: (data.status as CultureRecord['status']) ?? 'pending',
-          organism: String(data.organism ?? ''),
-          sensitiveAntibiotics: String(data.sensitiveAntibiotics ?? ''),
-          notes: String(data.notes ?? ''),
-          updatedBy: String(data.updatedBy ?? ''),
-          updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
-          updatedAt: data.updatedAt ?? null,
-          createdAt: data.createdAt ?? null
-        };
-      });
-      list.sort((a, b) => {
-        const cmp = (b.sampleDate || '').localeCompare(a.sampleDate || '');
-        if (cmp !== 0) return cmp;
-        const ta = a.createdAt?.toMillis?.() ?? 0;
-        const tb = b.createdAt?.toMillis?.() ?? 0;
-        return tb - ta;
-      });
-      onData(list);
-    },
-    (err) => onError?.(err)
-  );
+  const snap = await getDocs(collection(db, 'patients', patientId, 'cultures'));
+  const list: CultureRecord[] = snap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      cultureName: String(data.cultureName ?? ''),
+      sampleDate: String(data.sampleDate ?? ''),
+      status: (data.status as CultureRecord['status']) ?? 'pending',
+      organism: String(data.organism ?? ''),
+      sensitiveAntibiotics: String(data.sensitiveAntibiotics ?? ''),
+      notes: String(data.notes ?? ''),
+      updatedBy: String(data.updatedBy ?? ''),
+      updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
+      updatedAt: data.updatedAt ?? null,
+      createdAt: data.createdAt ?? null
+    };
+  });
+  list.sort((a, b) => {
+    const cmp = (b.sampleDate || '').localeCompare(a.sampleDate || '');
+    if (cmp !== 0) return cmp;
+    const ta = a.createdAt?.toMillis?.() ?? 0;
+    const tb = b.createdAt?.toMillis?.() ?? 0;
+    return tb - ta;
+  });
+  return list;
 }
 
 export type CultureInput = Omit<
@@ -1135,14 +1039,15 @@ export async function addCultureRecord(
   patientId: string,
   input: CultureInput,
   actorName: string
-): Promise<void> {
+): Promise<string> {
   const db = requireDb();
-  await addDoc(collection(db, 'patients', patientId, 'cultures'), {
+  const ref = await addDoc(collection(db, 'patients', patientId, 'cultures'), {
     ...input,
     updatedBy: actorName,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   });
+  return ref.id;
 }
 
 export async function updateCultureRecord(
@@ -1164,42 +1069,32 @@ export async function updateCultureRecord(
 // Subcollection 6: Imaging Studies (patients/{id}/imaging)
 // ============================================================================
 
-export function subscribeImagingRecords(
-  patientId: string,
-  onData: (studies: ImagingRecord[]) => void,
-  onError?: (err: Error) => void
-): Unsubscribe {
+export async function fetchImagingRecordsOnce(patientId: string): Promise<ImagingRecord[]> {
   const db = requireDb();
-  const q = query(collection(db, 'patients', patientId, 'imaging'));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list: ImagingRecord[] = snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          studyType: String(data.studyType ?? ''),
-          contrast: (data.contrast as ImagingRecord['contrast']) ?? '',
-          date: String(data.date ?? ''),
-          status: (data.status as ImagingRecord['status']) ?? 'done',
-          findings: String(data.findings ?? ''),
-          updatedBy: String(data.updatedBy ?? ''),
-          updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
-          updatedAt: data.updatedAt ?? null,
-          createdAt: data.createdAt ?? null
-        };
-      });
-      list.sort((a, b) => {
-        const cmp = (b.date || '').localeCompare(a.date || '');
-        if (cmp !== 0) return cmp;
-        const ta = a.createdAt?.toMillis?.() ?? 0;
-        const tb = b.createdAt?.toMillis?.() ?? 0;
-        return tb - ta;
-      });
-      onData(list);
-    },
-    (err) => onError?.(err)
-  );
+  const snap = await getDocs(collection(db, 'patients', patientId, 'imaging'));
+  const list: ImagingRecord[] = snap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      studyType: String(data.studyType ?? ''),
+      contrast: (data.contrast as ImagingRecord['contrast']) ?? '',
+      date: String(data.date ?? ''),
+      status: (data.status as ImagingRecord['status']) ?? 'done',
+      findings: String(data.findings ?? ''),
+      updatedBy: String(data.updatedBy ?? ''),
+      updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
+      updatedAt: data.updatedAt ?? null,
+      createdAt: data.createdAt ?? null
+    };
+  });
+  list.sort((a, b) => {
+    const cmp = (b.date || '').localeCompare(a.date || '');
+    if (cmp !== 0) return cmp;
+    const ta = a.createdAt?.toMillis?.() ?? 0;
+    const tb = b.createdAt?.toMillis?.() ?? 0;
+    return tb - ta;
+  });
+  return list;
 }
 
 export type ImagingInput = Omit<
@@ -1211,14 +1106,15 @@ export async function addImagingRecord(
   patientId: string,
   input: ImagingInput,
   actorName: string
-): Promise<void> {
+): Promise<string> {
   const db = requireDb();
-  await addDoc(collection(db, 'patients', patientId, 'imaging'), {
+  const ref = await addDoc(collection(db, 'patients', patientId, 'imaging'), {
     ...input,
     updatedBy: actorName,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   });
+  return ref.id;
 }
 
 export async function updateImagingRecord(

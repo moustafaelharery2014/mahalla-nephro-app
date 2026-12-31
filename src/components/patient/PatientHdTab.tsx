@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { Timestamp } from 'firebase/firestore';
 import { Activity, AlertCircle, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   HdAccessSide,
@@ -30,9 +31,20 @@ import { UnitInput } from '../UnitInput';
 interface Props {
   patientId: string;
   hdSessions: HdSession[];
+  onSessionsChange: React.Dispatch<React.SetStateAction<HdSession[]>>;
 }
 
-export const PatientHdTab: React.FC<Props> = ({ patientId, hdSessions }) => {
+function sortSessionsDesc(list: HdSession[]): HdSession[] {
+  return [...list].sort((a, b) => {
+    const cmp = (b.date || '').localeCompare(a.date || '');
+    if (cmp !== 0) return cmp;
+    const ta = a.createdAt?.toMillis?.() ?? 0;
+    const tb = b.createdAt?.toMillis?.() ?? 0;
+    return tb - ta;
+  });
+}
+
+export const PatientHdTab: React.FC<Props> = ({ patientId, hdSessions, onSessionsChange }) => {
   const { profile } = useAuth();
 
   // Enhanced Add / Edit HD Session Modal state
@@ -223,10 +235,34 @@ export const PatientHdTab: React.FC<Props> = ({ patientId, hdSessions }) => {
         anticoagulationNote: anticoagulation ? anticoagulationNote.trim() : ''
       };
 
+      const nowTs = Timestamp.now();
       if (editingSession) {
         await updateHdSession(patientId, editingSession.id, payload, profile.displayName);
+        onSessionsChange((prev) =>
+          sortSessionsDesc(
+            prev.map((item) =>
+              item.id === editingSession.id
+                ? {
+                    ...item,
+                    ...payload,
+                    updatedBy: profile.displayName,
+                    updatedByName: profile.displayName,
+                    updatedAt: nowTs
+                  }
+                : item
+            )
+          )
+        );
       } else {
-        await addHdSession(patientId, payload, profile.displayName);
+        const newId = await addHdSession(patientId, payload, profile.displayName);
+        const created: HdSession = {
+          id: newId,
+          ...payload,
+          updatedBy: profile.displayName,
+          createdAt: nowTs,
+          updatedAt: nowTs
+        };
+        onSessionsChange((prev) => sortSessionsDesc([created, ...prev]));
       }
       setHdModalOpen(false);
     } catch {
@@ -242,6 +278,7 @@ export const PatientHdTab: React.FC<Props> = ({ patientId, hdSessions }) => {
     setDeletingHdId(sessionId);
     try {
       await deleteSubcollectionDoc(patientId, 'hdSessions', sessionId);
+      onSessionsChange((prev) => prev.filter((item) => item.id !== sessionId));
     } finally {
       setDeletingHdId(null);
     }

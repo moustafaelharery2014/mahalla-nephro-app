@@ -13,9 +13,10 @@ interface Props {
   open: boolean;
   onClose: () => void;
   patient: Patient;
+  onSaved?: () => void;
 }
 
-export const EditPatientModal: React.FC<Props> = ({ open, onClose, patient }) => {
+export const EditPatientModal: React.FC<Props> = ({ open, onClose, patient, onSaved }) => {
   const { profile } = useAuth();
 
   const [name, setName] = useState(patient.name);
@@ -111,6 +112,7 @@ export const EditPatientModal: React.FC<Props> = ({ open, onClose, patient }) =>
         },
         profile.displayName
       );
+      onSaved?.();
       onClose();
     } catch {
       setError('تعذر حفظ التعديلات. حاول مرة أخرى.');

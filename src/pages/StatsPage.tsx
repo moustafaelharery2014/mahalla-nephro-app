@@ -1,36 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import { BarChart3, Building2, Calendar, ClipboardList, Siren, Users } from 'lucide-react';
-import { fetchConsultsForMonth, fetchPatientsForMonth } from '../services/firestoreService';
-import { ConsultRecord, Patient } from '../types';
+import { BarChart3, Building2, Calendar, ClipboardList, RefreshCw, Siren, Users } from 'lucide-react';
 import { getCairoMonthString } from '../utils/cairoTime';
 import { normalizeWardName } from '../utils/wards';
+import { useAppData } from '../contexts/AppDataContext';
 
 export const StatsPage: React.FC = () => {
+  const { statsCache, statsLoadingMonth, ensureMonthStatsLoaded } = useAppData();
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getCairoMonthString());
-  const [consults, setConsults] = useState<ConsultRecord[]>([]);
-  const [monthPatients, setMonthPatients] = useState<Patient[]>([]);
-  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    Promise.all([
-      fetchConsultsForMonth(selectedMonth),
-      fetchPatientsForMonth(selectedMonth).catch(() => [] as Patient[])
-    ])
-      .then(([consultList, patientList]) => {
-        if (!active) return;
-        setConsults(consultList);
-        setMonthPatients(patientList);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [selectedMonth]);
+    ensureMonthStatsLoaded(selectedMonth, false);
+  }, [selectedMonth, ensureMonthStatsLoaded]);
+
+  const cached = statsCache[selectedMonth];
+  const consults = cached?.consults ?? [];
+  const monthPatients = cached?.patients ?? [];
+  const loading = !cached && statsLoadingMonth === selectedMonth;
+  const refreshing = Boolean(cached) && statsLoadingMonth === selectedMonth;
 
   const stats = useMemo(() => {
     const total = consults.length;
@@ -111,15 +98,26 @@ export const StatsPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 shadow-soft">
-          <Calendar className="w-4 h-4 text-brand-700 dark:text-brand-400" />
-          <input
-            type="month"
-            dir="ltr"
-            value={selectedMonth}
-            onChange={(e) => setSelectedMonth(e.target.value)}
-            className="ltr-field bg-transparent text-sm font-bold text-slate-800 dark:text-slate-100 focus:outline-none"
-          />
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 shadow-soft">
+            <Calendar className="w-4 h-4 text-brand-700 dark:text-brand-400" />
+            <input
+              type="month"
+              dir="ltr"
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="ltr-field bg-transparent text-sm font-bold text-slate-800 dark:text-slate-100 focus:outline-none"
+            />
+          </div>
+          <button
+            type="button"
+            disabled={loading || refreshing}
+            onClick={() => ensureMonthStatsLoaded(selectedMonth, true)}
+            title="تحديث إحصائيات الشهر"
+            className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shadow-soft transition disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading || refreshing ? 'animate-spin' : ''}`} />
+          </button>
         </div>
       </div>
 

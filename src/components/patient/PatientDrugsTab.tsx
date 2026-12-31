@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Timestamp } from 'firebase/firestore';
 import { Pencil, Pill, RotateCcw, StopCircle, Trash2 } from 'lucide-react';
 import { DrugRecord } from '../../types';
 import { DRUG_FREQUENCIES, DRUG_ROUTES } from '../../utils/constants';
@@ -17,11 +18,12 @@ import { Modal } from '../Modal';
 interface Props {
   patientId: string;
   drugs: DrugRecord[];
+  onDrugsChange: React.Dispatch<React.SetStateAction<DrugRecord[]>>;
 }
 
 type DrugEditMode = 'typo' | 'adjust';
 
-export const PatientDrugsTab: React.FC<Props> = ({ patientId, drugs }) => {
+export const PatientDrugsTab: React.FC<Props> = ({ patientId, drugs, onDrugsChange }) => {
   const { profile } = useAuth();
 
   // Add new drug form state
@@ -61,18 +63,27 @@ export const PatientDrugsTab: React.FC<Props> = ({ patientId, drugs }) => {
     setError(null);
     setSubmitting(true);
     try {
-      await addDrug(
-        patientId,
-        {
-          name: name.trim(),
-          dose: dose.trim(),
-          route,
-          frequency,
-          startedAt: startedAt || getCairoDateString(),
-          notes: notes.trim()
-        },
-        profile.displayName
-      );
+      const payload = {
+        name: name.trim(),
+        dose: dose.trim(),
+        route,
+        frequency,
+        startedAt: startedAt || getCairoDateString(),
+        notes: notes.trim()
+      };
+      const newId = await addDrug(patientId, payload, profile.displayName);
+      const nowTs = Timestamp.now();
+      const created: DrugRecord = {
+        id: newId,
+        ...payload,
+        status: 'active',
+        stoppedAt: null,
+        stoppedBy: null,
+        updatedBy: profile.displayName,
+        createdAt: nowTs,
+        updatedAt: nowTs
+      };
+      onDrugsChange((prev) => [created, ...prev]);
       setName('');
       setDose('');
       setNotes('');
@@ -116,11 +127,59 @@ export const PatientDrugsTab: React.FC<Props> = ({ patientId, drugs }) => {
         startedAt: editStartedAt || getCairoDateString(),
         notes: editNotes.trim()
       };
+      const nowTs = Timestamp.now();
 
       if (editMode === 'typo') {
         await updateDrugTypoFix(patientId, editingDrug.id, payload, profile.displayName);
+        onDrugsChange((prev) =>
+          prev.map((d) =>
+            d.id === editingDrug.id
+              ? {
+                  ...d,
+                  ...payload,
+                  updatedBy: profile.displayName,
+                  updatedByName: profile.displayName,
+                  updatedAt: nowTs
+                }
+              : d
+          )
+        );
       } else {
-        await adjustDrugDoseBatch(patientId, editingDrug, payload, profile.displayName);
+        const res = await adjustDrugDoseBatch(patientId, editingDrug, payload, profile.displayName);
+        const newActive: DrugRecord = {
+          id: res.newId,
+          ...payload,
+          startedAt: res.todayCairo,
+          status: 'active',
+          stoppedAt: null,
+          stoppedBy: null,
+          adjustedAt: null,
+          adjustedBy: null,
+          adjustmentNote: null,
+          previousMedicationId: editingDrug.id,
+          updatedBy: profile.displayName,
+          createdAt: nowTs,
+          updatedAt: nowTs
+        };
+        onDrugsChange((prev) => [
+          newActive,
+          ...prev.map((d) =>
+            d.id === editingDrug.id
+              ? {
+                  ...d,
+                  status: 'adjusted' as const,
+                  stoppedAt: res.todayCairo,
+                  stoppedBy: profile.displayName,
+                  adjustedAt: res.todayCairo,
+                  adjustedBy: profile.displayName,
+                  adjustmentNote: res.adjustmentNote,
+                  updatedBy: profile.displayName,
+                  updatedByName: profile.displayName,
+                  updatedAt: nowTs
+                }
+              : d
+          )
+        ]);
       }
       setEditingDrug(null);
     } catch {
@@ -135,6 +194,22 @@ export const PatientDrugsTab: React.FC<Props> = ({ patientId, drugs }) => {
     setBusyDrugId(drugId);
     try {
       await stopDrug(patientId, drugId, profile.displayName);
+      const todayStr = getCairoDateString();
+      const nowTs = Timestamp.now();
+      onDrugsChange((prev) =>
+        prev.map((d) =>
+          d.id === drugId
+            ? {
+                ...d,
+                status: 'stopped' as const,
+                stoppedAt: todayStr,
+                stoppedBy: profile.displayName,
+                updatedBy: profile.displayName,
+                updatedAt: nowTs
+              }
+            : d
+        )
+      );
     } finally {
       setBusyDrugId(null);
     }
@@ -145,6 +220,24 @@ export const PatientDrugsTab: React.FC<Props> = ({ patientId, drugs }) => {
     setBusyDrugId(drugId);
     try {
       await resumeDrug(patientId, drugId, profile.displayName);
+      const nowTs = Timestamp.now();
+      onDrugsChange((prev) =>
+        prev.map((d) =>
+          d.id === drugId
+            ? {
+                ...d,
+                status: 'active' as const,
+                stoppedAt: null,
+                stoppedBy: null,
+                adjustedAt: null,
+                adjustedBy: null,
+                adjustmentNote: null,
+                updatedBy: profile.displayName,
+                updatedAt: nowTs
+              }
+            : d
+        )
+      );
     } finally {
       setBusyDrugId(null);
     }
@@ -156,6 +249,7 @@ export const PatientDrugsTab: React.FC<Props> = ({ patientId, drugs }) => {
     setBusyDrugId(drugId);
     try {
       await deleteSubcollectionDoc(patientId, 'drugs', drugId);
+      onDrugsChange((prev) => prev.filter((d) => d.id !== drugId));
     } finally {
       setBusyDrugId(null);
     }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -15,21 +15,22 @@ import {
   Pencil,
   Pill,
   Printer,
+  RefreshCw,
   RotateCcw,
   Scan,
   Trash2
 } from 'lucide-react';
 import {
   archivePatient,
+  fetchCulturesOnce,
+  fetchDrugsOnce,
+  fetchHdSessionsOnce,
+  fetchImagingRecordsOnce,
+  fetchLabsOnce,
+  fetchPatientByIdOnce,
+  fetchProgressNotesOnce,
   hardDeletePatientAdmin,
-  restoreArchivedPatient,
-  subscribeCultures,
-  subscribeDrugs,
-  subscribeHdSessions,
-  subscribeImagingRecords,
-  subscribeLabs,
-  subscribePatientById,
-  subscribeProgressNotes
+  restoreArchivedPatient
 } from '../services/firestoreService';
 import {
   ArchiveOutcome,
@@ -47,7 +48,7 @@ import { formatDateArabic, formatTimestampCairo } from '../utils/cairoTime';
 import { formatVitalDisplay } from '../utils/vitals';
 import { mergeWardLists, resolveWardSelection } from '../utils/wards';
 import { useAuth } from '../contexts/AuthContext';
-import { useDepartment } from '../contexts/DepartmentContext';
+import { useAppData } from '../contexts/AppDataContext';
 import { Modal } from '../components/Modal';
 import { WardSelector } from '../components/WardSelector';
 import { ErrorBoundary } from '../components/ErrorBoundary';
@@ -64,24 +65,65 @@ import { PrintablePatientSheet } from '../components/patient/PrintablePatientShe
 
 type PatientTab = 'progress' | 'labs' | 'drugs' | 'cultures' | 'imaging' | 'hd';
 
+const ALL_TABS: PatientTab[] = ['progress', 'labs', 'drugs', 'cultures', 'imaging', 'hd'];
+
+const INITIAL_TAB_FLAGS: Record<PatientTab, boolean> = {
+  progress: false,
+  labs: false,
+  drugs: false,
+  cultures: false,
+  imaging: false,
+  hd: false
+};
+
 export const PatientDetailPage: React.FC = () => {
   const { patientId } = useParams<{ patientId: string }>();
   const navigate = useNavigate();
   const location = useLocation();
   const { profile, isAdmin } = useAuth();
-  const { availableWards } = useDepartment();
+  const {
+    availableWards,
+    activePatients,
+    activePatientsLoading,
+    archivePatients,
+    invalidateArchiveCache,
+    removeArchivedPatientLocally
+  } = useAppData();
 
   const [activeTab, setActiveTab] = useState<PatientTab>('progress');
   const [assessmentExpanded, setAssessmentExpanded] = useState(false);
 
-  const [patient, setPatient] = useState<Patient | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Patient header: resolved from AppDataContext (0 reads for active/cached archived) or one-time getDoc
+  const activePatientMatch = useMemo(
+    () => (patientId ? activePatients.find((p) => p.id === patientId) ?? null : null),
+    [activePatients, patientId]
+  );
+  const cachedArchiveMatch = useMemo(
+    () => (patientId ? archivePatients.find((p) => p.id === patientId) ?? null : null),
+    [archivePatients, patientId]
+  );
+
+  const [fetchedPatient, setFetchedPatient] = useState<Patient | null>(null);
+  const [fetchingPatient, setFetchingPatient] = useState(false);
+  const [patientLookupDone, setPatientLookupDone] = useState(false);
+
+  const patient = activePatientMatch ?? fetchedPatient ?? cachedArchiveMatch;
+
+  // Lazy-loaded subcollection states (fetched ONCE via getDocs per tab, 0 reads on re-switching)
   const [progressNotes, setProgressNotes] = useState<ProgressNote[]>([]);
-  const [drugs, setDrugs] = useState<DrugRecord[]>([]);
   const [labs, setLabs] = useState<LabRecord[]>([]);
+  const [drugs, setDrugs] = useState<DrugRecord[]>([]);
   const [cultures, setCultures] = useState<CultureRecord[]>([]);
   const [imagingStudies, setImagingStudies] = useState<ImagingRecord[]>([]);
   const [hdSessions, setHdSessions] = useState<HdSession[]>([]);
+
+  const [loadedTabs, setLoadedTabs] = useState<Record<PatientTab, boolean>>(INITIAL_TAB_FLAGS);
+  const [loadingTabs, setLoadingTabs] = useState<Record<PatientTab, boolean>>(INITIAL_TAB_FLAGS);
+  const loadedTabsRef = useRef<Record<PatientTab, boolean>>(INITIAL_TAB_FLAGS);
+  const inFlightTabsRef = useRef<Partial<Record<PatientTab, Promise<void>>>>({});
+
+  const [preparingPrint, setPreparingPrint] = useState(false);
+  const [refreshingActiveTab, setRefreshingActiveTab] = useState(false);
 
   // Header modals: Edit Patient Info & Ward Transfer
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -103,53 +145,166 @@ export const PatientDetailPage: React.FC = () => {
 
   const [deleting, setDeleting] = useState(false);
 
+  // Reset per-patient caches when navigating to a different patientId
+  useEffect(() => {
+    setProgressNotes([]);
+    setLabs([]);
+    setDrugs([]);
+    setCultures([]);
+    setImagingStudies([]);
+    setHdSessions([]);
+    setLoadedTabs(INITIAL_TAB_FLAGS);
+    setLoadingTabs(INITIAL_TAB_FLAGS);
+    loadedTabsRef.current = { ...INITIAL_TAB_FLAGS };
+    inFlightTabsRef.current = {};
+    setFetchedPatient(null);
+    setPatientLookupDone(false);
+    setActiveTab('progress');
+  }, [patientId]);
+
+  // One-time getDoc ONLY if patient is not already in AppDataContext activePatients / archive cache
+  const refreshPatientHeaderOnce = useCallback(async () => {
+    if (!patientId) return;
+    setFetchingPatient(true);
+    try {
+      const docData = await fetchPatientByIdOnce(patientId);
+      setFetchedPatient(docData);
+    } finally {
+      setFetchingPatient(false);
+      setPatientLookupDone(true);
+    }
+  }, [patientId]);
+
   useEffect(() => {
     if (!patientId) return;
-    setLoading(true);
-    const unsubPatient = subscribePatientById(
-      patientId,
-      (docData) => {
-        setPatient(docData);
-        setLoading(false);
-      },
-      () => setLoading(false)
-    );
-    const unsubProgress = subscribeProgressNotes(patientId, setProgressNotes);
-    const unsubDrugs = subscribeDrugs(patientId, setDrugs);
-    const unsubLabs = subscribeLabs(patientId, setLabs);
-    const unsubCultures = subscribeCultures(patientId, setCultures);
-    const unsubImaging = subscribeImagingRecords(patientId, setImagingStudies);
-    const unsubHd = subscribeHdSessions(patientId, setHdSessions);
+    if (activePatientMatch || cachedArchiveMatch) {
+      setPatientLookupDone(true);
+      return;
+    }
+    if (activePatientsLoading) return;
+    if (patientLookupDone) return;
+    refreshPatientHeaderOnce();
+  }, [
+    patientId,
+    activePatientMatch,
+    cachedArchiveMatch,
+    activePatientsLoading,
+    patientLookupDone,
+    refreshPatientHeaderOnce
+  ]);
 
-    return () => {
-      unsubPatient();
-      unsubProgress();
-      unsubDrugs();
-      unsubLabs();
-      unsubCultures();
-      unsubImaging();
-      unsubHd();
-    };
-  }, [patientId]);
+  // Lazy one-time subcollection loader (zero onSnapshot listeners!)
+  const loadTabData = useCallback(
+    async (tab: PatientTab, force = false): Promise<void> => {
+      if (!patientId) return;
+      if (!force && loadedTabsRef.current[tab]) return;
+      if (!force && inFlightTabsRef.current[tab]) {
+        await inFlightTabsRef.current[tab];
+        return;
+      }
+
+      setLoadingTabs((prev) => ({ ...prev, [tab]: true }));
+
+      const promise = (async () => {
+        try {
+          switch (tab) {
+            case 'progress': {
+              const data = await fetchProgressNotesOnce(patientId);
+              setProgressNotes(data);
+              break;
+            }
+            case 'labs': {
+              const data = await fetchLabsOnce(patientId);
+              setLabs(data);
+              break;
+            }
+            case 'drugs': {
+              const data = await fetchDrugsOnce(patientId);
+              setDrugs(data);
+              break;
+            }
+            case 'cultures': {
+              const data = await fetchCulturesOnce(patientId);
+              setCultures(data);
+              break;
+            }
+            case 'imaging': {
+              const data = await fetchImagingRecordsOnce(patientId);
+              setImagingStudies(data);
+              break;
+            }
+            case 'hd': {
+              const data = await fetchHdSessionsOnce(patientId);
+              setHdSessions(data);
+              break;
+            }
+          }
+          loadedTabsRef.current = { ...loadedTabsRef.current, [tab]: true };
+          setLoadedTabs((prev) => ({ ...prev, [tab]: true }));
+        } finally {
+          setLoadingTabs((prev) => ({ ...prev, [tab]: false }));
+          delete inFlightTabsRef.current[tab];
+        }
+      })();
+
+      inFlightTabsRef.current[tab] = promise;
+      await promise;
+    },
+    [patientId]
+  );
+
+  // Lazy-load ONLY the currently active tab on first visit (never loads unloaded tabs)
+  useEffect(() => {
+    if (!patientId || !patient) return;
+    loadTabData(activeTab, false);
+  }, [patientId, patient, activeTab, loadTabData]);
+
+  const handleManualRefreshTab = async () => {
+    if (refreshingActiveTab) return;
+    setRefreshingActiveTab(true);
+    try {
+      const tasks: Promise<void>[] = [loadTabData(activeTab, true)];
+      if (!activePatientMatch) {
+        tasks.push(refreshPatientHeaderOnce());
+      }
+      await Promise.all(tasks);
+    } finally {
+      setRefreshingActiveTab(false);
+    }
+  };
+
+  // On Print PDF: load any remaining unloaded subcollections once in parallel, then print
+  const handlePrintPdf = async () => {
+    if (preparingPrint) return;
+    const unloaded = ALL_TABS.filter((t) => !loadedTabsRef.current[t]);
+    if (unloaded.length > 0) {
+      setPreparingPrint(true);
+      try {
+        await Promise.all(unloaded.map((t) => loadTabData(t, false)));
+        await new Promise((resolve) => window.requestAnimationFrame(() => resolve(undefined)));
+      } finally {
+        setPreparingPrint(false);
+      }
+    }
+    window.print();
+  };
 
   const restoreWardOptions = useMemo(
     () => mergeWardLists(availableWards, patient ? [patient.ward] : []),
     [availableWards, patient]
   );
 
-  // Legacy cultures stored inside labs subcollection (recordType === 'culture')
   const legacyCultureLabs = useMemo(
     () => labs.filter((l) => l.recordType === 'culture'),
     [labs]
   );
 
-  // Non-culture labs count (panel + urinalysis)
   const labsTabCount = useMemo(
     () => labs.filter((l) => l.recordType !== 'culture').length,
     [labs]
   );
 
-  // Build calculator prefill from patient's demographics + latest non-empty panel labs & vitals
+  // Calculator prefill works immediately from patient.latestLabs (0 extra reads!) and loaded tabs
   const calculatorPrefill = useMemo<CalculatorPrefill>(() => {
     if (!patient) return {};
     const panelLabs = labs.filter((l) => l.recordType === 'panel');
@@ -200,6 +355,14 @@ export const PatientDetailPage: React.FC = () => {
     setArchiving(true);
     try {
       await archivePatient(patient.id, archiveOutcome, archiveNotes, profile.displayName);
+      invalidateArchiveCache();
+      setFetchedPatient({
+        ...patient,
+        status: 'archived',
+        archiveOutcome,
+        archiveNotes: archiveNotes.trim(),
+        archivedBy: profile.displayName
+      });
       setArchiveModalOpen(false);
       setArchiveNotes('');
     } finally {
@@ -224,6 +387,13 @@ export const PatientDetailPage: React.FC = () => {
         profile.displayName,
         restoreBedOrRoom
       );
+      removeArchivedPatientLocally(patient.id);
+      setFetchedPatient({
+        ...patient,
+        status: 'active',
+        ward: resolvedWard,
+        bedOrRoom: restoreBedOrRoom.trim()
+      });
       setRestoreModalOpen(false);
     } catch {
       setRestoreError('تعذر استعادة المريض. حاول مرة أخرى.');
@@ -241,13 +411,16 @@ export const PatientDetailPage: React.FC = () => {
     setDeleting(true);
     try {
       await hardDeletePatientAdmin(patient.id);
+      removeArchivedPatientLocally(patient.id);
       navigate('/', { replace: true });
     } finally {
       setDeleting(false);
     }
   };
 
-  if (loading) {
+  const loadingPatient = !patient && (activePatientsLoading || fetchingPatient || !patientLookupDone);
+
+  if (loadingPatient) {
     return (
       <div className="space-y-4">
         <div className="h-32 rounded-3xl bg-slate-200/70 dark:bg-slate-800/60 animate-pulse" />
@@ -282,7 +455,7 @@ export const PatientDetailPage: React.FC = () => {
     imagingStudies.length + patient.ultrasoundNotes.length + patient.otherRadiologyNotes.length;
   const pendingImagingCount = imagingStudies.filter((s) => s.status === 'pending').length;
 
-  // Exact 6 top-level clinical tabs in logical order
+  // Exact 6 top-level clinical tabs in logical order (show count badge once loaded)
   const tabs: {
     id: PatientTab;
     label: string;
@@ -293,45 +466,46 @@ export const PatientDetailPage: React.FC = () => {
     {
       id: 'progress',
       label: 'المتابعة اليومية',
-      count: progressNotes.length,
+      count: loadedTabs.progress ? progressNotes.length : undefined,
       icon: <Activity className="w-4 h-4" />
     },
     {
       id: 'labs',
       label: 'التحاليل',
-      count: labsTabCount,
+      count: loadedTabs.labs ? labsTabCount : undefined,
       icon: <FlaskConical className="w-4 h-4" />
     },
     {
       id: 'drugs',
       label: 'الأدوية',
-      count: activeDrugsCount,
+      count: loadedTabs.drugs ? activeDrugsCount : undefined,
       icon: <Pill className="w-4 h-4" />
     },
     {
       id: 'cultures',
       label: 'المزارع',
-      count: totalCulturesCount,
+      count: loadedTabs.cultures ? totalCulturesCount : undefined,
       hasPending: pendingCulturesCount > 0,
       icon: <Microscope className="w-4 h-4" />
     },
     {
       id: 'imaging',
       label: 'الأشعات',
-      count: totalImagingCount,
+      count: loadedTabs.imaging ? totalImagingCount : undefined,
       hasPending: pendingImagingCount > 0,
       icon: <Scan className="w-4 h-4" />
     },
     {
       id: 'hd',
       label: 'الغسيل الدموي',
-      count: hdSessions.length,
+      count: loadedTabs.hd ? hdSessions.length : undefined,
       icon: <Droplets className="w-4 h-4" />
     }
   ];
 
   const admMeta = ADMISSION_TYPE_META[patient.admissionType];
   const origMeta = ORIGIN_META[patient.origin];
+  const activeTabIsLoading = loadingTabs[activeTab] && !loadedTabs[activeTab];
 
   return (
     <>
@@ -425,11 +599,12 @@ export const PatientDetailPage: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold hover:opacity-90 transition"
+                disabled={preparingPrint}
+                onClick={handlePrintPdf}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold hover:opacity-90 disabled:opacity-60 transition"
               >
                 <Printer className="w-3.5 h-3.5" />
-                طباعة PDF
+                {preparingPrint ? 'جاري التجهيز...' : 'طباعة PDF'}
               </button>
 
               {patient.status === 'active' ? (
@@ -509,7 +684,6 @@ export const PatientDetailPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Initial Vitals */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 ltr-field">
                   {[
                     { label: 'BP', value: formatVitalDisplay('bp', patient.initialVitals.bp) },
@@ -596,80 +770,135 @@ export const PatientDetailPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Chronological Transfer History Timeline (shown whenever transfers exist) */}
+        {/* Chronological Transfer History Timeline */}
         <TransferHistoryTimeline transfers={patient.transferHistory} />
 
-        {/* Animated 6-Tab Bar in Logical Clinical Order */}
-        <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 rounded-2xl bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-          {tabs.map((t) => {
-            const active = activeTab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setActiveTab(t.id)}
-                className={`relative shrink-0 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-bold transition-colors ${
-                  active
-                    ? 'text-brand-900 dark:text-white'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                }`}
-              >
-                {active && (
-                  <motion.div
-                    layoutId="patient-tab-pill"
-                    transition={{ type: 'spring', stiffness: 450, damping: 35 }}
-                    className="absolute inset-0 rounded-xl bg-white dark:bg-slate-800 shadow-soft border border-slate-200/70 dark:border-slate-700"
-                  />
-                )}
-                <span className="relative z-10 flex items-center gap-1.5">
-                  {t.icon}
-                  <span>{t.label}</span>
-                  {t.count !== undefined && (
-                    <span
-                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                        t.hasPending
-                          ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/80 dark:text-amber-200'
-                          : 'bg-brand-100 text-brand-800 dark:bg-brand-900/60 dark:text-brand-300'
-                      }`}
-                    >
-                      {t.count}
-                    </span>
+        {/* Animated 6-Tab Bar + Subtle Manual Refresh Icon */}
+        <div className="flex items-center gap-2">
+          <div className="flex-1 flex items-center gap-1.5 overflow-x-auto p-1.5 rounded-2xl bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+            {tabs.map((t) => {
+              const active = activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setActiveTab(t.id)}
+                  className={`relative shrink-0 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-bold transition-colors ${
+                    active
+                      ? 'text-brand-900 dark:text-white'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {active && (
+                    <motion.div
+                      layoutId="patient-tab-pill"
+                      transition={{ type: 'spring', stiffness: 450, damping: 35 }}
+                      className="absolute inset-0 rounded-xl bg-white dark:bg-slate-800 shadow-soft border border-slate-200/70 dark:border-slate-700"
+                    />
                   )}
-                </span>
-              </button>
-            );
-          })}
+                  <span className="relative z-10 flex items-center gap-1.5">
+                    {t.icon}
+                    <span>{t.label}</span>
+                    {t.count !== undefined && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                          t.hasPending
+                            ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/80 dark:text-amber-200'
+                            : 'bg-brand-100 text-brand-800 dark:bg-brand-900/60 dark:text-brand-300'
+                        }`}
+                      >
+                        {t.count}
+                      </span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            disabled={refreshingActiveTab || loadingTabs[activeTab]}
+            onClick={handleManualRefreshTab}
+            title="تحديث بيانات التبويب الحالي"
+            aria-label="تحديث بيانات التبويب الحالي"
+            className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shadow-soft transition shrink-0 disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`w-4 h-4 ${refreshingActiveTab || loadingTabs[activeTab] ? 'animate-spin' : ''}`}
+            />
+          </button>
         </div>
 
         {/* Active Tab Content */}
         <ErrorBoundary sectionName="ملف المريض">
-          <motion.div
-            key={activeTab}
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.16 }}
-          >
-            {activeTab === 'progress' && (
-              <PatientProgressTab patientId={patient.id} notes={progressNotes} />
-            )}
-            {activeTab === 'labs' && <PatientLabsTab patient={patient} labs={labs} />}
-            {activeTab === 'drugs' && (
-              <PatientDrugsTab patientId={patient.id} drugs={drugs} />
-            )}
-            {activeTab === 'cultures' && (
-              <PatientCulturesTab
-                patientId={patient.id}
-                cultures={cultures}
-                legacyCultureLabs={legacyCultureLabs}
-              />
-            )}
-            {activeTab === 'imaging' && (
-              <PatientImagingTab patient={patient} imagingStudies={imagingStudies} />
-            )}
-            {activeTab === 'hd' && (
-              <PatientHdTab patientId={patient.id} hdSessions={hdSessions} />
-            )}
-          </motion.div>
+          {activeTabIsLoading ? (
+            <div className="space-y-3">
+              <div className="h-20 rounded-2xl bg-slate-200/70 dark:bg-slate-800/60 animate-pulse" />
+              <div className="h-44 rounded-2xl bg-slate-200/70 dark:bg-slate-800/60 animate-pulse" />
+            </div>
+          ) : (
+            <motion.div
+              key={activeTab}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.16 }}
+            >
+              {activeTab === 'progress' && (
+                <PatientProgressTab
+                  patientId={patient.id}
+                  notes={progressNotes}
+                  onNotesChange={setProgressNotes}
+                />
+              )}
+              {activeTab === 'labs' && (
+                <PatientLabsTab
+                  patient={patient}
+                  labs={labs}
+                  onLabsChange={setLabs}
+                  onColumnOrderSaved={(nextOrder) => {
+                    if (!activePatientMatch) {
+                      setFetchedPatient((prev) =>
+                        prev ? { ...prev, labColumnOrder: nextOrder } : prev
+                      );
+                    }
+                  }}
+                />
+              )}
+              {activeTab === 'drugs' && (
+                <PatientDrugsTab
+                  patientId={patient.id}
+                  drugs={drugs}
+                  onDrugsChange={setDrugs}
+                />
+              )}
+              {activeTab === 'cultures' && (
+                <PatientCulturesTab
+                  patientId={patient.id}
+                  cultures={cultures}
+                  onCulturesChange={setCultures}
+                  legacyCultureLabs={legacyCultureLabs}
+                  onLegacyLabDelete={(labId) =>
+                    setLabs((prev) => prev.filter((item) => item.id !== labId))
+                  }
+                />
+              )}
+              {activeTab === 'imaging' && (
+                <PatientImagingTab
+                  patient={patient}
+                  imagingStudies={imagingStudies}
+                  onImagingChange={setImagingStudies}
+                />
+              )}
+              {activeTab === 'hd' && (
+                <PatientHdTab
+                  patientId={patient.id}
+                  hdSessions={hdSessions}
+                  onSessionsChange={setHdSessions}
+                />
+              )}
+            </motion.div>
+          )}
         </ErrorBoundary>
 
         {/* Edit Patient Info Modal */}
@@ -677,6 +906,12 @@ export const PatientDetailPage: React.FC = () => {
           open={editModalOpen}
           onClose={() => setEditModalOpen(false)}
           patient={patient}
+          onSaved={() => {
+            if (!activePatientMatch) {
+              refreshPatientHeaderOnce();
+              invalidateArchiveCache();
+            }
+          }}
         />
 
         {/* Transfer Ward Modal */}
