@@ -1,0 +1,101 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function userExists() {
+      return isSignedIn() && exists(userDocPath());
+    }
+
+    function currentUser() {
+      return get(userDocPath()).data;
+    }
+
+    function isApproved() {
+      return userExists() && currentUser().status == 'approved';
+    }
+
+    function isAdmin() {
+      return isApproved() && currentUser().role == 'admin';
+    }
+
+    // Users collection:
+    // - Signed-in user can read their own profile.
+    // - Approved admins can read all user profiles.
+    // - Signed-in user can create their own profile ONLY with role == 'member' and status == 'pending'.
+    // - Only approved admins can update (approve/reject/promote/demote/disable) or delete user profiles.
+    match /users/{uid} {
+      allow get: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.uid == uid
+        && request.resource.data.role == 'member'
+        && request.resource.data.status == 'pending'
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() >= 2
+        && request.resource.data.username is string
+        && request.resource.data.username.size() >= 2;
+
+      allow update, delete: if isAdmin();
+    }
+
+    // Department settings (custom wards/ICUs list):
+    // - Approved users can read.
+    // - Only approved admins can write.
+    match /settings/{settingId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+
+    // Patients & subcollections (drugs, progressNotes, labs, hdSessions):
+    // - Approved users can read, create, and update (archive / stop drugs / add notes).
+    // - Hard delete is strictly restricted to approved admins.
+    match /patients/{patientId} {
+      allow read, create, update: if isApproved();
+      allow delete: if isAdmin();
+
+      match /progressNotes/{noteId} {
+        allow read, create, update: if isApproved();
+        allow delete: if isAdmin();
+      }
+
+      match /drugs/{drugId} {
+        allow read, create, update: if isApproved();
+        allow delete: if isAdmin();
+      }
+
+      match /labs/{labId} {
+        allow read, create, update: if isApproved();
+        allow delete: if isAdmin();
+      }
+
+      match /hdSessions/{sessionId} {
+        allow read, create, update: if isApproved();
+        allow delete: if isAdmin();
+      }
+    }
+
+    // In-progress & completed consults (ER & Other departments):
+    // - Approved users can read, create, and update (convert / close).
+    // - Hard delete is strictly restricted to approved admins.
+    match /consults/{consultId} {
+      allow read, create, update: if isApproved();
+      allow delete: if isAdmin();
+    }
+
+    // Deny everything else by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

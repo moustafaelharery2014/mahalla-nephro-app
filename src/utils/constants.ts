@@ -1,0 +1,131 @@
+import {
+  AdmissionType,
+  ArchiveOutcome,
+  PatientOrigin,
+  QuickProgressFlag,
+  UrineOutputStatus,
+  VascularAccessType,
+  VolumeStatus
+} from '../types';
+
+export const DEFAULT_WARDS: string[] = [
+  'الداخلي',
+  'عناية الباطنة',
+  'عناية القلب',
+  'عناية المخ والأعصاب',
+  'عناية الجراحة',
+  'العناية الجديدة',
+  'عروض أقسام أخرى'
+];
+
+export const ADMISSION_TYPE_META: Record<
+  AdmissionType,
+  {
+    label: string;
+    shortLabel: string;
+    badgeClass: string;
+    barColor: string;
+  }
+> = {
+  primary: {
+    label: 'حجز أساسي - Primary',
+    shortLabel: 'حجز أساسي',
+    badgeClass:
+      'bg-teal-100 text-teal-800 border-teal-200 dark:bg-teal-900/40 dark:text-teal-300 dark:border-teal-800',
+    barColor: 'bg-teal-600'
+  },
+  co_admission: {
+    label: 'حجز مشترك - Co-admission',
+    shortLabel: 'حجز مشترك',
+    badgeClass:
+      'bg-sky-100 text-sky-800 border-sky-200 dark:bg-sky-900/40 dark:text-sky-300 dark:border-sky-800',
+    barColor: 'bg-sky-600'
+  },
+  consult_followup: {
+    label: 'متابعة عرض - Consult FU',
+    shortLabel: 'متابعة عرض',
+    badgeClass:
+      'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-900/40 dark:text-amber-300 dark:border-amber-800',
+    barColor: 'bg-amber-500'
+  }
+};
+
+export const ORIGIN_META: Record<
+  PatientOrigin,
+  {
+    label: string;
+    badgeClass: string;
+  }
+> = {
+  er: {
+    label: 'من الاستقبال',
+    badgeClass:
+      'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800/60'
+  },
+  ward_consult: {
+    label: 'عرض داخلي',
+    badgeClass:
+      'bg-cyan-50 text-cyan-700 border-cyan-200 dark:bg-cyan-950/50 dark:text-cyan-300 dark:border-cyan-800/60'
+  },
+  direct: {
+    label: 'دخول مباشر',
+    badgeClass:
+      'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+  }
+};
+
+export const ARCHIVE_OUTCOMES: ArchiveOutcome[] = [
+  'خرج',
+  'تحويل',
+  'وفاة',
+  'انتهاء المتابعة'
+];
+
+export const CONSULT_CLOSE_OUTCOMES: string[] = [
+  'خروج من الاستقبال',
+  'حجز قسم آخر بدون متابعة',
+  'انتهاء العرض',
+  'رفض الحجز / خروج حسب الطلب'
+];
+
+export const VOLUME_STATUS_OPTIONS: VolumeStatus[] = [
+  'Euvolemic',
+  'Overloaded',
+  'Depleted'
+];
+
+export const URINE_OUTPUT_OPTIONS: UrineOutputStatus[] = [
+  'Adequate',
+  'Oliguric',
+  'Anuric'
+];
+
+export const VASCULAR_ACCESS_OPTIONS: VascularAccessType[] = [
+  'None',
+  'Femoral',
+  'Jugular',
+  'Permcath',
+  'AVF'
+];
+
+export const QUICK_PROGRESS_FLAGS: QuickProgressFlag[] = [
+  'Vitals stable',
+  'Labs reviewed',
+  'Need HD today',
+  'No new complaints'
+];
+
+export const DRUG_ROUTES: string[] = ['IV', 'PO', 'SC', 'IM', 'Neb', 'SL', 'Topical', 'PR'];
+
+export const DRUG_FREQUENCIES: string[] = [
+  'OD',
+  'BD',
+  'TDS',
+  'QID',
+  'q48h',
+  'PRN',
+  'STAT',
+  'Post-HD',
+  '3x/week',
+  'Continuous'
+];
