@@ -12,7 +12,6 @@ import {
   UserPlus
 } from 'lucide-react';
 import {
-  subscribeActivePatients,
   subscribeInProgressConsults,
   subscribeShiftConsults
 } from '../services/firestoreService';
@@ -25,12 +24,15 @@ import { mergeWardLists } from '../utils/wards';
 import { AddPatientModal } from '../components/AddPatientModal';
 
 export const DashboardPage: React.FC = () => {
-  const { wards, currentShiftDate } = useDepartment();
+  const {
+    wards,
+    activePatients: patients,
+    activePatientsLoading: loading,
+    currentShiftDate
+  } = useDepartment();
 
-  const [patients, setPatients] = useState<Patient[]>([]);
   const [inProgressConsults, setInProgressConsults] = useState<ConsultRecord[]>([]);
   const [todayShiftConsults, setTodayShiftConsults] = useState<ConsultRecord[]>([]);
-  const [loading, setLoading] = useState(true);
 
   const [search, setSearch] = useState('');
   const [selectedWard, setSelectedWard] = useState<string>('ALL');
@@ -38,20 +40,12 @@ export const DashboardPage: React.FC = () => {
   const [collapsedWards, setCollapsedWards] = useState<Record<string, boolean>>({});
   const [addModalOpen, setAddModalOpen] = useState(false);
 
-  // Load ONLY active patients & in-progress consults on startup (never archived patients)
+  // Load ONLY in-progress consults here (active patients are shared via DepartmentContext's single listener)
   useEffect(() => {
-    const unsubPatients = subscribeActivePatients(
-      (list) => {
-        setPatients(list);
-        setLoading(false);
-      },
-      () => setLoading(false)
-    );
     const unsubConsults = subscribeInProgressConsults((list) => {
       setInProgressConsults(list);
     });
     return () => {
-      unsubPatients();
       unsubConsults();
     };
   }, []);
@@ -171,6 +165,7 @@ export const DashboardPage: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2">
             <Link
               to="/consults"
+              state={{ fromRoot: true }}
               className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-xs sm:text-sm font-bold transition"
             >
               <ClipboardList className="w-4 h-4" />
@@ -350,6 +345,7 @@ export const DashboardPage: React.FC = () => {
                             >
                               <Link
                                 to={`/patients/${patient.id}`}
+                                state={{ from: '/' }}
                                 className="block h-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/60 hover:border-brand-400 dark:hover:border-brand-600 hover:bg-white dark:hover:bg-slate-900 p-4 transition space-y-2.5"
                               >
                                 <div className="flex items-start justify-between gap-2">

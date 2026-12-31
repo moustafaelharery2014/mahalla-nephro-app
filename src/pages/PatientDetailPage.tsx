@@ -1,13 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
   Activity,
   Archive,
+  ArrowLeftRight,
   ArrowRight,
   Calculator,
+  ChevronDown,
+  Droplets,
   FileText,
   FlaskConical,
+  Microscope,
+  Pencil,
   Pill,
   Printer,
   RotateCcw,
@@ -18,8 +23,10 @@ import {
   archivePatient,
   hardDeletePatientAdmin,
   restoreArchivedPatient,
+  subscribeCultures,
   subscribeDrugs,
   subscribeHdSessions,
+  subscribeImagingRecords,
   subscribeLabs,
   subscribePatientById,
   subscribeProgressNotes
@@ -27,41 +34,58 @@ import {
 import {
   ArchiveOutcome,
   CalculatorPrefill,
+  CultureRecord,
   DrugRecord,
   HdSession,
+  ImagingRecord,
   LabRecord,
   Patient,
   ProgressNote
 } from '../types';
 import { ADMISSION_TYPE_META, ARCHIVE_OUTCOMES, ORIGIN_META } from '../utils/constants';
+import { formatDateArabic, formatTimestampCairo } from '../utils/cairoTime';
+import { formatVitalDisplay } from '../utils/vitals';
 import { mergeWardLists, resolveWardSelection } from '../utils/wards';
 import { useAuth } from '../contexts/AuthContext';
 import { useDepartment } from '../contexts/DepartmentContext';
 import { Modal } from '../components/Modal';
 import { WardSelector } from '../components/WardSelector';
 import { ErrorBoundary } from '../components/ErrorBoundary';
-import { PatientDemographicsTab } from '../components/patient/PatientDemographicsTab';
+import { EditPatientModal } from '../components/patient/EditPatientModal';
+import { TransferWardModal } from '../components/patient/TransferWardModal';
+import { TransferHistoryTimeline } from '../components/patient/TransferHistoryTimeline';
 import { PatientProgressTab } from '../components/patient/PatientProgressTab';
-import { PatientDrugsTab } from '../components/patient/PatientDrugsTab';
 import { PatientLabsTab } from '../components/patient/PatientLabsTab';
-import { PatientRadiologyHdTab } from '../components/patient/PatientRadiologyHdTab';
+import { PatientDrugsTab } from '../components/patient/PatientDrugsTab';
+import { PatientCulturesTab } from '../components/patient/PatientCulturesTab';
+import { PatientImagingTab } from '../components/patient/PatientImagingTab';
+import { PatientHdTab } from '../components/patient/PatientHdTab';
 import { PrintablePatientSheet } from '../components/patient/PrintablePatientSheet';
 
-type PatientTab = 'demographics' | 'progress' | 'drugs' | 'labs' | 'radiology';
+type PatientTab = 'progress' | 'labs' | 'drugs' | 'cultures' | 'imaging' | 'hd';
 
 export const PatientDetailPage: React.FC = () => {
   const { patientId } = useParams<{ patientId: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const { profile, isAdmin } = useAuth();
   const { availableWards } = useDepartment();
 
-  const [activeTab, setActiveTab] = useState<PatientTab>('demographics');
+  const [activeTab, setActiveTab] = useState<PatientTab>('progress');
+  const [assessmentExpanded, setAssessmentExpanded] = useState(false);
+
   const [patient, setPatient] = useState<Patient | null>(null);
   const [loading, setLoading] = useState(true);
   const [progressNotes, setProgressNotes] = useState<ProgressNote[]>([]);
   const [drugs, setDrugs] = useState<DrugRecord[]>([]);
   const [labs, setLabs] = useState<LabRecord[]>([]);
+  const [cultures, setCultures] = useState<CultureRecord[]>([]);
+  const [imagingStudies, setImagingStudies] = useState<ImagingRecord[]>([]);
   const [hdSessions, setHdSessions] = useState<HdSession[]>([]);
+
+  // Header modals: Edit Patient Info & Ward Transfer
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
 
   // Archive modal
   const [archiveModalOpen, setArchiveModalOpen] = useState(false);
@@ -93,6 +117,8 @@ export const PatientDetailPage: React.FC = () => {
     const unsubProgress = subscribeProgressNotes(patientId, setProgressNotes);
     const unsubDrugs = subscribeDrugs(patientId, setDrugs);
     const unsubLabs = subscribeLabs(patientId, setLabs);
+    const unsubCultures = subscribeCultures(patientId, setCultures);
+    const unsubImaging = subscribeImagingRecords(patientId, setImagingStudies);
     const unsubHd = subscribeHdSessions(patientId, setHdSessions);
 
     return () => {
@@ -100,6 +126,8 @@ export const PatientDetailPage: React.FC = () => {
       unsubProgress();
       unsubDrugs();
       unsubLabs();
+      unsubCultures();
+      unsubImaging();
       unsubHd();
     };
   }, [patientId]);
@@ -109,7 +137,19 @@ export const PatientDetailPage: React.FC = () => {
     [availableWards, patient]
   );
 
-  // Build calculator prefill from patient's demographics + latest non-empty panel labs & vitals (including Urea & RBS)
+  // Legacy cultures stored inside labs subcollection (recordType === 'culture')
+  const legacyCultureLabs = useMemo(
+    () => labs.filter((l) => l.recordType === 'culture'),
+    [labs]
+  );
+
+  // Non-culture labs count (panel + urinalysis)
+  const labsTabCount = useMemo(
+    () => labs.filter((l) => l.recordType !== 'culture').length,
+    [labs]
+  );
+
+  // Build calculator prefill from patient's demographics + latest non-empty panel labs & vitals
   const calculatorPrefill = useMemo<CalculatorPrefill>(() => {
     if (!patient) return {};
     const panelLabs = labs.filter((l) => l.recordType === 'panel');
@@ -143,6 +183,15 @@ export const PatientDetailPage: React.FC = () => {
     navigate('/calculators', {
       state: { prefill: { ...calculatorPrefill, defaultTab: tab } }
     });
+  };
+
+  const handleBackToList = () => {
+    const navState = location.state as { from?: string } | null;
+    if (navState?.from) {
+      navigate(-1);
+      return;
+    }
+    navigate(patient?.status === 'archived' ? '/archive' : '/', { replace: true });
   };
 
   const handleArchiveSubmit = async (e: React.FormEvent) => {
@@ -192,7 +241,7 @@ export const PatientDetailPage: React.FC = () => {
     setDeleting(true);
     try {
       await hardDeletePatientAdmin(patient.id);
-      navigate('/');
+      navigate('/', { replace: true });
     } finally {
       setDeleting(false);
     }
@@ -216,6 +265,7 @@ export const PatientDetailPage: React.FC = () => {
         </h2>
         <Link
           to="/"
+          replace
           className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-brand-700 text-white text-sm font-bold"
         >
           <ArrowRight className="w-4 h-4" />
@@ -226,9 +276,20 @@ export const PatientDetailPage: React.FC = () => {
   }
 
   const activeDrugsCount = drugs.filter((d) => d.status === 'active').length;
+  const totalCulturesCount = cultures.length + legacyCultureLabs.length;
+  const pendingCulturesCount = cultures.filter((c) => c.status === 'pending').length;
+  const totalImagingCount =
+    imagingStudies.length + patient.ultrasoundNotes.length + patient.otherRadiologyNotes.length;
+  const pendingImagingCount = imagingStudies.filter((s) => s.status === 'pending').length;
 
-  const tabs: { id: PatientTab; label: string; count?: number; icon: React.ReactNode }[] = [
-    { id: 'demographics', label: 'البيانات والتقييم', icon: <FileText className="w-4 h-4" /> },
+  // Exact 6 top-level clinical tabs in logical order
+  const tabs: {
+    id: PatientTab;
+    label: string;
+    count?: number;
+    hasPending?: boolean;
+    icon: React.ReactNode;
+  }[] = [
     {
       id: 'progress',
       label: 'المتابعة اليومية',
@@ -236,22 +297,36 @@ export const PatientDetailPage: React.FC = () => {
       icon: <Activity className="w-4 h-4" />
     },
     {
+      id: 'labs',
+      label: 'التحاليل',
+      count: labsTabCount,
+      icon: <FlaskConical className="w-4 h-4" />
+    },
+    {
       id: 'drugs',
-      label: 'شيت الأدوية',
+      label: 'الأدوية',
       count: activeDrugsCount,
       icon: <Pill className="w-4 h-4" />
     },
     {
-      id: 'labs',
-      label: 'المعامل والمزارع',
-      count: labs.length,
-      icon: <FlaskConical className="w-4 h-4" />
+      id: 'cultures',
+      label: 'المزارع',
+      count: totalCulturesCount,
+      hasPending: pendingCulturesCount > 0,
+      icon: <Microscope className="w-4 h-4" />
     },
     {
-      id: 'radiology',
-      label: 'الأشعات والغسيل',
-      count: hdSessions.length,
+      id: 'imaging',
+      label: 'الأشعات',
+      count: totalImagingCount,
+      hasPending: pendingImagingCount > 0,
       icon: <Scan className="w-4 h-4" />
+    },
+    {
+      id: 'hd',
+      label: 'الغسيل الدموي',
+      count: hdSessions.length,
+      icon: <Droplets className="w-4 h-4" />
     }
   ];
 
@@ -266,13 +341,14 @@ export const PatientDetailPage: React.FC = () => {
           <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
             <div className="space-y-2 min-w-0">
               <div className="flex items-center gap-2">
-                <Link
-                  to={patient.status === 'archived' ? '/archive' : '/'}
+                <button
+                  type="button"
+                  onClick={handleBackToList}
                   className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition shrink-0"
                   aria-label="رجوع"
                 >
                   <ArrowRight className="w-4 h-4" />
-                </Link>
+                </button>
                 <div className="min-w-0">
                   <h1 className="text-lg sm:text-2xl font-extrabold text-slate-900 dark:text-white truncate">
                     {patient.name}
@@ -290,6 +366,8 @@ export const PatientDetailPage: React.FC = () => {
                         {patient.bedOrRoom}
                       </span>
                     )}
+                    <span>•</span>
+                    <span>دخول: {formatDateArabic(patient.admissionDate)}</span>
                   </div>
                 </div>
               </div>
@@ -311,26 +389,56 @@ export const PatientDetailPage: React.FC = () => {
                   </span>
                 )}
               </div>
+
+              {patient.provisionalDiagnosis && (
+                <div className="text-xs sm:text-sm font-bold text-brand-900 dark:text-brand-200 bg-brand-50/70 dark:bg-brand-950/40 border border-brand-200/70 dark:border-brand-900/70 rounded-xl px-3 py-1.5">
+                  <span className="text-[11px] font-semibold text-brand-700 dark:text-brand-400 ml-1.5">
+                    التشخيص:
+                  </span>
+                  {patient.provisionalDiagnosis}
+                </div>
+              )}
             </div>
 
             {/* Quick Action Buttons */}
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold hover:opacity-90 transition"
+                onClick={() => setEditModalOpen(true)}
+                title="تعديل بيانات المريض والتقييم المبدئي"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-brand-50 dark:hover:bg-brand-950/50 text-xs font-bold transition"
               >
-                <Printer className="w-4 h-4" />
-                تصدير / طباعة PDF
+                <Pencil className="w-3.5 h-3.5 text-brand-700 dark:text-brand-400" />
+                تعديل البيانات
+              </button>
+
+              {patient.status === 'active' && (
+                <button
+                  type="button"
+                  onClick={() => setTransferModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-sky-300 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 text-sky-800 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-xs font-bold transition"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  تحويل قسم
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold hover:opacity-90 transition"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                طباعة PDF
               </button>
 
               {patient.status === 'active' ? (
                 <button
                   type="button"
                   onClick={() => setArchiveModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-xs font-bold transition"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-xs font-bold transition"
                 >
-                  <Archive className="w-4 h-4" />
+                  <Archive className="w-3.5 h-3.5" />
                   نقل للأرشيف
                 </button>
               ) : (
@@ -343,9 +451,9 @@ export const PatientDetailPage: React.FC = () => {
                     setRestoreError(null);
                     setRestoreModalOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-bold transition"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-bold transition"
                 >
-                  <RotateCcw className="w-4 h-4" />
+                  <RotateCcw className="w-3.5 h-3.5" />
                   إعادة للقسم النشط
                 </button>
               )}
@@ -364,7 +472,102 @@ export const PatientDetailPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Quick-Calculator Links (Auto-prefilled with latest Cr, ABG, HCO3, Urea, Na & RBS) */}
+          {/* Collapsible Initial Assessment & Full Demographics Drawer */}
+          <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setAssessmentExpanded((prev) => !prev)}
+              className="w-full flex items-center justify-between gap-2 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-brand-700 dark:hover:text-brand-300 transition py-1"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <FileText className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" />
+                التقييم المبدئي والتاريخ المرضي والفحص (Initial Assessment)
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 transition-transform ${assessmentExpanded ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {assessmentExpanded && (
+              <div className="mt-3 space-y-3 text-xs sm:text-sm">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 p-3 space-y-1">
+                    <div className="text-[11px] font-bold text-slate-500">
+                      الشكوى وتاريخ المرض (Complaint &amp; HPI)
+                    </div>
+                    <p className="text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                      {patient.complaintHpi || '—'}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 p-3 space-y-1">
+                    <div className="text-[11px] font-bold text-slate-500">
+                      التاريخ المرضي السابق (PMH)
+                    </div>
+                    <p className="text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                      {patient.pmh || '—'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Initial Vitals */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 ltr-field">
+                  {[
+                    { label: 'BP', value: formatVitalDisplay('bp', patient.initialVitals.bp) },
+                    { label: 'HR', value: formatVitalDisplay('hr', patient.initialVitals.hr) },
+                    { label: 'SpO2', value: formatVitalDisplay('o2Sat', patient.initialVitals.o2Sat) },
+                    { label: 'Temp', value: formatVitalDisplay('temp', patient.initialVitals.temp) },
+                    { label: 'RR', value: formatVitalDisplay('rr', patient.initialVitals.rr) },
+                    { label: 'RBS', value: formatVitalDisplay('rbs', patient.initialVitals.rbs) }
+                  ].map((v) => (
+                    <div
+                      key={v.label}
+                      className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-2"
+                    >
+                      <div className="text-[10px] font-semibold text-slate-500">{v.label}</div>
+                      <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white mt-0.5 ltr-num">
+                        {v.value}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 p-3 space-y-1">
+                    <div className="text-[11px] font-bold text-slate-500">
+                      الفحص العام (General Exam)
+                    </div>
+                    <p className="text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                      {patient.generalExam || '—'}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 p-3 space-y-1">
+                    <div className="text-[11px] font-bold text-slate-500">
+                      الفحص الموضعي (Local Exam)
+                    </div>
+                    <p className="text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                      {patient.localExam || '—'}
+                    </p>
+                  </div>
+                </div>
+
+                {patient.followUpType && (
+                  <div className="text-xs text-slate-600 dark:text-slate-300">
+                    <span className="font-bold text-slate-500">نوع المتابعة: </span>
+                    {patient.followUpType}
+                  </div>
+                )}
+
+                <div className="text-[11px] text-slate-400 flex flex-wrap justify-between gap-2 pt-1">
+                  <span>أُنشئ بواسطة: {patient.createdBy || '—'}</span>
+                  <span>
+                    آخر تحديث: {patient.updatedBy || '—'} • {formatTimestampCairo(patient.updatedAt)}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Quick-Calculator Links */}
           <div className="flex flex-wrap items-center gap-1.5 pt-3 border-t border-slate-200/70 dark:border-slate-800">
             <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 ml-1">
               <Calculator className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" />
@@ -393,7 +596,10 @@ export const PatientDetailPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Animated 5-Tab Bar */}
+        {/* Chronological Transfer History Timeline (shown whenever transfers exist) */}
+        <TransferHistoryTimeline transfers={patient.transferHistory} />
+
+        {/* Animated 6-Tab Bar in Logical Clinical Order */}
         <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 rounded-2xl bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
           {tabs.map((t) => {
             const active = activeTab === t.id;
@@ -419,7 +625,13 @@ export const PatientDetailPage: React.FC = () => {
                   {t.icon}
                   <span>{t.label}</span>
                   {t.count !== undefined && (
-                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-brand-100 text-brand-800 dark:bg-brand-900/60 dark:text-brand-300">
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                        t.hasPending
+                          ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/80 dark:text-amber-200'
+                          : 'bg-brand-100 text-brand-800 dark:bg-brand-900/60 dark:text-brand-300'
+                      }`}
+                    >
                       {t.count}
                     </span>
                   )}
@@ -437,19 +649,42 @@ export const PatientDetailPage: React.FC = () => {
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.16 }}
           >
-            {activeTab === 'demographics' && <PatientDemographicsTab patient={patient} />}
             {activeTab === 'progress' && (
               <PatientProgressTab patientId={patient.id} notes={progressNotes} />
             )}
+            {activeTab === 'labs' && <PatientLabsTab patient={patient} labs={labs} />}
             {activeTab === 'drugs' && (
               <PatientDrugsTab patientId={patient.id} drugs={drugs} />
             )}
-            {activeTab === 'labs' && <PatientLabsTab patientId={patient.id} labs={labs} />}
-            {activeTab === 'radiology' && (
-              <PatientRadiologyHdTab patient={patient} hdSessions={hdSessions} />
+            {activeTab === 'cultures' && (
+              <PatientCulturesTab
+                patientId={patient.id}
+                cultures={cultures}
+                legacyCultureLabs={legacyCultureLabs}
+              />
+            )}
+            {activeTab === 'imaging' && (
+              <PatientImagingTab patient={patient} imagingStudies={imagingStudies} />
+            )}
+            {activeTab === 'hd' && (
+              <PatientHdTab patientId={patient.id} hdSessions={hdSessions} />
             )}
           </motion.div>
         </ErrorBoundary>
+
+        {/* Edit Patient Info Modal */}
+        <EditPatientModal
+          open={editModalOpen}
+          onClose={() => setEditModalOpen(false)}
+          patient={patient}
+        />
+
+        {/* Transfer Ward Modal */}
+        <TransferWardModal
+          open={transferModalOpen}
+          onClose={() => setTransferModalOpen(false)}
+          patient={patient}
+        />
 
         {/* Move to Archive Modal */}
         <Modal
@@ -565,12 +800,14 @@ export const PatientDetailPage: React.FC = () => {
         </Modal>
       </div>
 
-      {/* Native Printable 4-Section Department Sheet (visible only in @media print) */}
+      {/* Native Printable Clinical Sheet (visible only in @media print) */}
       <PrintablePatientSheet
         patient={patient}
         progressNotes={progressNotes}
         drugs={drugs}
         labs={labs}
+        cultures={cultures}
+        imagingStudies={imagingStudies}
         hdSessions={hdSessions}
       />
     </>

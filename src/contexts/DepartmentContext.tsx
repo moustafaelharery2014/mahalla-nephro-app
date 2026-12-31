@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { Patient } from '../types';
 import { DEFAULT_WARDS } from '../utils/constants';
 import {
   subscribeActivePatients,
@@ -11,6 +12,9 @@ import { useAuth } from './AuthContext';
 interface DepartmentContextValue {
   /** Permanent configured wards from settings/department */
   wards: string[];
+  /** Live active patients shared across the app via a single Firestore listener */
+  activePatients: Patient[];
+  activePatientsLoading: boolean;
   /** Unique ward names currently in use by active patients */
   activePatientWards: string[];
   /** Union of configured department wards + unique active patient wards */
@@ -20,6 +24,8 @@ interface DepartmentContextValue {
 
 const DepartmentContext = createContext<DepartmentContextValue>({
   wards: DEFAULT_WARDS,
+  activePatients: [],
+  activePatientsLoading: true,
   activePatientWards: [],
   availableWards: DEFAULT_WARDS,
   currentShiftDate: getCairoShiftDate()
@@ -28,7 +34,8 @@ const DepartmentContext = createContext<DepartmentContextValue>({
 export const DepartmentProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isApproved } = useAuth();
   const [wards, setWards] = useState<string[]>(DEFAULT_WARDS);
-  const [activePatientWards, setActivePatientWards] = useState<string[]>([]);
+  const [activePatients, setActivePatients] = useState<Patient[]>([]);
+  const [activePatientsLoading, setActivePatientsLoading] = useState<boolean>(true);
   const [currentShiftDate, setCurrentShiftDate] = useState<string>(() => getCairoShiftDate());
 
   useEffect(() => {
@@ -43,33 +50,51 @@ export const DepartmentProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   useEffect(() => {
     if (!isApproved) {
       setWards(DEFAULT_WARDS);
-      setActivePatientWards([]);
+      setActivePatients([]);
+      setActivePatientsLoading(false);
       return;
     }
+
+    setActivePatientsLoading(true);
     const unsubSettings = subscribeDepartmentSettings((settings) => {
       setWards(mergeWardLists(settings.wards));
     });
-    const unsubActivePatients = subscribeActivePatients((patients) => {
-      setActivePatientWards(mergeWardLists(patients.map((p) => p.ward)));
-    });
+    const unsubActivePatients = subscribeActivePatients(
+      (patients) => {
+        setActivePatients(patients);
+        setActivePatientsLoading(false);
+      },
+      () => setActivePatientsLoading(false)
+    );
     return () => {
       unsubSettings();
       unsubActivePatients();
     };
   }, [isApproved]);
 
+  const activePatientWards = useMemo(
+    () => mergeWardLists(activePatients.map((p) => p.ward)),
+    [activePatients]
+  );
+
   const availableWards = useMemo(
     () => mergeWardLists(wards, activePatientWards),
     [wards, activePatientWards]
   );
 
-  return (
-    <DepartmentContext.Provider
-      value={{ wards, activePatientWards, availableWards, currentShiftDate }}
-    >
-      {children}
-    </DepartmentContext.Provider>
+  const value = useMemo(
+    () => ({
+      wards,
+      activePatients,
+      activePatientsLoading,
+      activePatientWards,
+      availableWards,
+      currentShiftDate
+    }),
+    [wards, activePatients, activePatientsLoading, activePatientWards, availableWards, currentShiftDate]
   );
+
+  return <DepartmentContext.Provider value={value}>{children}</DepartmentContext.Provider>;
 };
 
 export function useDepartment(): DepartmentContextValue {

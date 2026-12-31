@@ -146,3 +146,46 @@ export const DRUG_FREQUENCIES: string[] = [
   '3x/week',
   'Continuous'
 ];
+
+export const CULTURE_TYPES: string[] = [
+  'Urine C&S',
+  'Blood C&S',
+  'Sputum C&S',
+  'Catheter Tip C&S',
+  'Wound / Swab C&S',
+  'Ascitic / Pleural Fluid C&S',
+  'CSF C&S',
+  'Stool C&S'
+];
+
+export const IMAGING_STUDY_TYPES: string[] = [
+  'Pelvi-abdominal & Renal U/S',
+  'Renal Doppler U/S',
+  'Vascular / AVF Doppler',
+  'Chest X-Ray (CXR)',
+  'Echocardiography (Echo)',
+  'CT KUB / CT UT',
+  'CT Chest',
+  'CT Abdomen & Pelvis',
+  'CT Brain',
+  'MRI Brain',
+  'MRI (Other)'
+];
+
+export const IMAGING_CONTRAST_OPTIONS = ['Without Contrast', 'With Contrast'] as const;
+
+export function imagingRequiresContrast(studyType: string): boolean {
+  const upper = studyType.trim().toUpperCase();
+  if (!upper) return false;
+  return (
+    upper.startsWith('CT') ||
+    upper.startsWith('MRI') ||
+    /\bCT\b/.test(upper) ||
+    /\bMRI\b/.test(upper)
+  );
+}
+
+export function isUltrasoundStudy(studyType: string): boolean {
+  const upper = studyType.trim().toUpperCase();
+  return upper.includes('U/S') || upper.includes('ULTRASOUND') || upper.includes('DOPPLER');
+}

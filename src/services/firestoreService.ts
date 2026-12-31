@@ -24,13 +24,16 @@ import {
   AdmissionType,
   ArchiveOutcome,
   ConsultRecord,
+  CultureRecord,
   DepartmentSettings,
   DrugRecord,
   HdSession,
+  ImagingRecord,
   LabRecord,
   Patient,
   ProgressNote,
   RadiologyOrConsultNote,
+  TransferHistoryEntry,
   UserProfile,
   UserRole,
   UserStatus
@@ -135,6 +138,38 @@ export function subscribeAllUsers(
   );
 }
 
+export function subscribePendingUsers(
+  onData: (pendingUsers: UserProfile[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const db = requireDb();
+  const q = query(collection(db, 'users'), where('status', '==', 'pending'));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: UserProfile[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          uid: data.uid ?? d.id,
+          displayName: data.displayName ?? '',
+          username: data.username ?? '',
+          role: (data.role as UserRole) ?? 'member',
+          status: (data.status as UserStatus) ?? 'pending',
+          createdAt: data.createdAt ?? null,
+          updatedAt: data.updatedAt ?? null
+        };
+      });
+      list.sort((a, b) => {
+        const ta = a.createdAt?.toMillis?.() ?? 0;
+        const tb = b.createdAt?.toMillis?.() ?? 0;
+        return tb - ta;
+      });
+      onData(list);
+    },
+    (err) => onError?.(err)
+  );
+}
+
 export async function updateUserStatus(uid: string, status: UserStatus): Promise<void> {
   const db = requireDb();
   await updateDoc(doc(db, 'users', uid), {
@@ -151,6 +186,11 @@ export async function updateUserRole(uid: string, role: UserRole): Promise<void>
   });
 }
 
+export async function deleteUserProfileAdmin(uid: string): Promise<void> {
+  const db = requireDb();
+  await deleteDoc(doc(db, 'users', uid));
+}
+
 // ============================================================================
 // Patients (Active Real-Time + Lazy Paginated Archive + CRUD)
 // ============================================================================
@@ -161,6 +201,13 @@ function mapPatientDoc(id: string, data: Record<string, unknown>): Patient {
   const normalizedWard = normalizeWardName(rawWard) || DEFAULT_WARDS[0];
   const rawBedOrRoom =
     typeof data.bedOrRoom === 'string' ? data.bedOrRoom.trim() : '';
+  const transferHistory = Array.isArray(data.transferHistory)
+    ? (data.transferHistory as TransferHistoryEntry[])
+    : [];
+  const labColumnOrder = Array.isArray(data.labColumnOrder)
+    ? (data.labColumnOrder.filter((v): v is string => typeof v === 'string'))
+    : undefined;
+
   return {
     id,
     name: String(data.name ?? ''),
@@ -186,6 +233,8 @@ function mapPatientDoc(id: string, data: Record<string, unknown>): Patient {
     },
     generalExam: String(data.generalExam ?? ''),
     localExam: String(data.localExam ?? ''),
+    ...(transferHistory.length > 0 ? { transferHistory } : {}),
+    ...(labColumnOrder && labColumnOrder.length > 0 ? { labColumnOrder } : {}),
     ultrasoundNotes: Array.isArray(data.ultrasoundNotes)
       ? (data.ultrasoundNotes as RadiologyOrConsultNote[])
       : [],
@@ -358,6 +407,59 @@ export async function updatePatientHeader(
   });
 }
 
+export async function transferPatientWard(
+  patientId: string,
+  transfer: {
+    fromWard: string;
+    toWard: string;
+    fromBed?: string;
+    toBed?: string;
+    date: string;
+    reason?: string;
+  },
+  actorName: string
+): Promise<void> {
+  const db = requireDb();
+  const normalizedToWard = normalizeWardName(transfer.toWard) || DEFAULT_WARDS[0];
+  const normalizedFromWard = normalizeWardName(transfer.fromWard) || transfer.fromWard;
+  const cleanedFromBed = transfer.fromBed?.trim() || '';
+  const cleanedToBed = transfer.toBed?.trim() || '';
+  const cleanedReason = transfer.reason?.trim() || '';
+
+  const entry: TransferHistoryEntry = {
+    id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    fromWard: normalizedFromWard,
+    toWard: normalizedToWard,
+    ...(cleanedFromBed ? { fromBed: cleanedFromBed } : {}),
+    ...(cleanedToBed ? { toBed: cleanedToBed } : {}),
+    date: transfer.date || getCairoDateString(),
+    ...(cleanedReason ? { reason: cleanedReason } : {}),
+    transferredByName: actorName,
+    createdAtIso: new Date().toISOString()
+  };
+
+  await updateDoc(doc(db, 'patients', patientId), {
+    ward: normalizedToWard,
+    bedOrRoom: cleanedToBed,
+    transferHistory: arrayUnion(entry),
+    updatedBy: actorName,
+    updatedAt: serverTimestamp()
+  });
+}
+
+export async function updatePatientLabColumnOrder(
+  patientId: string,
+  order: string[],
+  actorName: string
+): Promise<void> {
+  const db = requireDb();
+  await updateDoc(doc(db, 'patients', patientId), {
+    labColumnOrder: order,
+    updatedBy: actorName,
+    updatedAt: serverTimestamp()
+  });
+}
+
 export async function appendPatientTab5Note(
   patientId: string,
   field: 'ultrasoundNotes' | 'otherRadiologyNotes' | 'consultationsNotes',
@@ -408,11 +510,18 @@ export async function restoreArchivedPatient(
 }
 
 /**
- * Admin-only hard delete of a patient and all 4 subcollections.
+ * Admin-only hard delete of a patient and all 6 subcollections.
  */
 export async function hardDeletePatientAdmin(patientId: string): Promise<void> {
   const db = requireDb();
-  const subNames = ['progressNotes', 'drugs', 'labs', 'hdSessions'] as const;
+  const subNames = [
+    'progressNotes',
+    'drugs',
+    'labs',
+    'hdSessions',
+    'cultures',
+    'imaging'
+  ] as const;
   for (const sub of subNames) {
     const snap = await getDocs(collection(db, 'patients', patientId, sub));
     if (!snap.empty) {
@@ -533,7 +642,7 @@ export async function updateProgressNote(
 
 export async function deleteSubcollectionDoc(
   patientId: string,
-  subcollection: 'progressNotes' | 'drugs' | 'labs' | 'hdSessions',
+  subcollection: 'progressNotes' | 'drugs' | 'labs' | 'hdSessions' | 'cultures' | 'imaging',
   docId: string
 ): Promise<void> {
   const db = requireDb();
@@ -761,6 +870,16 @@ export function subscribeLabs(
           ph: data.ph ?? '',
           hco3: data.hco3 ?? '',
           pco2: data.pco2 ?? '',
+          ...(data.customLabs && typeof data.customLabs === 'object'
+            ? {
+                customLabs: Object.fromEntries(
+                  Object.entries(data.customLabs as Record<string, unknown>).map(([k, v]) => [
+                    k,
+                    v === null || v === undefined ? '' : String(v)
+                  ])
+                )
+              }
+            : {}),
           others: data.others ?? '',
           urineSummary: data.urineSummary ?? '',
           urineProtein: data.urineProtein ?? '',
@@ -957,6 +1076,159 @@ export async function updateHdSession(
 ): Promise<void> {
   const db = requireDb();
   await updateDoc(doc(db, 'patients', patientId, 'hdSessions', sessionId), {
+    ...input,
+    updatedBy: actorName,
+    updatedByName: actorName,
+    updatedAt: serverTimestamp()
+  });
+}
+
+// ============================================================================
+// Subcollection 5: Cultures & Sensitivity (patients/{id}/cultures)
+// ============================================================================
+
+export function subscribeCultures(
+  patientId: string,
+  onData: (cultures: CultureRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const db = requireDb();
+  const q = query(collection(db, 'patients', patientId, 'cultures'));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: CultureRecord[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          cultureName: String(data.cultureName ?? ''),
+          sampleDate: String(data.sampleDate ?? ''),
+          status: (data.status as CultureRecord['status']) ?? 'pending',
+          organism: String(data.organism ?? ''),
+          sensitiveAntibiotics: String(data.sensitiveAntibiotics ?? ''),
+          notes: String(data.notes ?? ''),
+          updatedBy: String(data.updatedBy ?? ''),
+          updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
+          updatedAt: data.updatedAt ?? null,
+          createdAt: data.createdAt ?? null
+        };
+      });
+      list.sort((a, b) => {
+        const cmp = (b.sampleDate || '').localeCompare(a.sampleDate || '');
+        if (cmp !== 0) return cmp;
+        const ta = a.createdAt?.toMillis?.() ?? 0;
+        const tb = b.createdAt?.toMillis?.() ?? 0;
+        return tb - ta;
+      });
+      onData(list);
+    },
+    (err) => onError?.(err)
+  );
+}
+
+export type CultureInput = Omit<
+  CultureRecord,
+  'id' | 'updatedBy' | 'updatedByName' | 'updatedAt' | 'createdAt'
+>;
+
+export async function addCultureRecord(
+  patientId: string,
+  input: CultureInput,
+  actorName: string
+): Promise<void> {
+  const db = requireDb();
+  await addDoc(collection(db, 'patients', patientId, 'cultures'), {
+    ...input,
+    updatedBy: actorName,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+}
+
+export async function updateCultureRecord(
+  patientId: string,
+  cultureId: string,
+  input: CultureInput,
+  actorName: string
+): Promise<void> {
+  const db = requireDb();
+  await updateDoc(doc(db, 'patients', patientId, 'cultures', cultureId), {
+    ...input,
+    updatedBy: actorName,
+    updatedByName: actorName,
+    updatedAt: serverTimestamp()
+  });
+}
+
+// ============================================================================
+// Subcollection 6: Imaging Studies (patients/{id}/imaging)
+// ============================================================================
+
+export function subscribeImagingRecords(
+  patientId: string,
+  onData: (studies: ImagingRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const db = requireDb();
+  const q = query(collection(db, 'patients', patientId, 'imaging'));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: ImagingRecord[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          studyType: String(data.studyType ?? ''),
+          contrast: (data.contrast as ImagingRecord['contrast']) ?? '',
+          date: String(data.date ?? ''),
+          status: (data.status as ImagingRecord['status']) ?? 'done',
+          findings: String(data.findings ?? ''),
+          updatedBy: String(data.updatedBy ?? ''),
+          updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
+          updatedAt: data.updatedAt ?? null,
+          createdAt: data.createdAt ?? null
+        };
+      });
+      list.sort((a, b) => {
+        const cmp = (b.date || '').localeCompare(a.date || '');
+        if (cmp !== 0) return cmp;
+        const ta = a.createdAt?.toMillis?.() ?? 0;
+        const tb = b.createdAt?.toMillis?.() ?? 0;
+        return tb - ta;
+      });
+      onData(list);
+    },
+    (err) => onError?.(err)
+  );
+}
+
+export type ImagingInput = Omit<
+  ImagingRecord,
+  'id' | 'updatedBy' | 'updatedByName' | 'updatedAt' | 'createdAt'
+>;
+
+export async function addImagingRecord(
+  patientId: string,
+  input: ImagingInput,
+  actorName: string
+): Promise<void> {
+  const db = requireDb();
+  await addDoc(collection(db, 'patients', patientId, 'imaging'), {
+    ...input,
+    updatedBy: actorName,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+}
+
+export async function updateImagingRecord(
+  patientId: string,
+  imagingId: string,
+  input: ImagingInput,
+  actorName: string
+): Promise<void> {
+  const db = requireDb();
+  await updateDoc(doc(db, 'patients', patientId, 'imaging', imagingId), {
     ...input,
     updatedBy: actorName,
     updatedByName: actorName,
@@ -1305,11 +1577,13 @@ export async function exportFullDepartmentBackup(): Promise<Record<string, unkno
   const archivedPatients: Record<string, unknown>[] = [];
 
   for (const pDoc of patientsSnap.docs) {
-    const [progressSnap, drugsSnap, labsSnap, hdSnap] = await Promise.all([
+    const [progressSnap, drugsSnap, labsSnap, hdSnap, culturesSnap, imagingSnap] = await Promise.all([
       getDocs(collection(db, 'patients', pDoc.id, 'progressNotes')),
       getDocs(collection(db, 'patients', pDoc.id, 'drugs')),
       getDocs(collection(db, 'patients', pDoc.id, 'labs')),
-      getDocs(collection(db, 'patients', pDoc.id, 'hdSessions'))
+      getDocs(collection(db, 'patients', pDoc.id, 'hdSessions')),
+      getDocs(collection(db, 'patients', pDoc.id, 'cultures')),
+      getDocs(collection(db, 'patients', pDoc.id, 'imaging'))
     ]);
 
     const patientPayload = {
@@ -1329,6 +1603,14 @@ export async function exportFullDepartmentBackup(): Promise<Record<string, unkno
           ...(serializeFirestoreValue(d.data()) as Record<string, unknown>)
         })),
         hdSessions: hdSnap.docs.map((d) => ({
+          id: d.id,
+          ...(serializeFirestoreValue(d.data()) as Record<string, unknown>)
+        })),
+        cultures: culturesSnap.docs.map((d) => ({
+          id: d.id,
+          ...(serializeFirestoreValue(d.data()) as Record<string, unknown>)
+        })),
+        imaging: imagingSnap.docs.map((d) => ({
           id: d.id,
           ...(serializeFirestoreValue(d.data()) as Record<string, unknown>)
         }))

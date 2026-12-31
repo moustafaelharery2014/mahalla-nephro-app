@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { X } from 'lucide-react';
 
@@ -11,6 +11,10 @@ interface ModalProps {
   maxWidthClass?: string;
 }
 
+// Module-level modal stack so nested modals close one-by-one on hardware/browser Back
+let modalSeq = 0;
+const activeModalStack: string[] = [];
+
 export const Modal: React.FC<ModalProps> = ({
   open,
   onClose,
@@ -19,14 +23,61 @@ export const Modal: React.FC<ModalProps> = ({
   children,
   maxWidthClass = 'max-w-xl'
 }) => {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+
+    const modalId = `modal_${++modalSeq}`;
+    activeModalStack.push(modalId);
+    let closedByPopstate = false;
+
+    // Push a lightweight history entry preserving React Router's existing state (idx, key, usr)
+    const existingState =
+      window.history.state && typeof window.history.state === 'object'
+        ? (window.history.state as Record<string, unknown>)
+        : {};
+    window.history.pushState({ ...existingState, __modalId: modalId }, '', window.location.href);
+
+    const onPopState = () => {
+      const topId = activeModalStack[activeModalStack.length - 1];
+      const currentState = window.history.state as Record<string, unknown> | null;
+      if (topId === modalId && currentState?.__modalId !== modalId) {
+        closedByPopstate = true;
+        const idx = activeModalStack.lastIndexOf(modalId);
+        if (idx !== -1) activeModalStack.splice(idx, 1);
+        onCloseRef.current();
+      }
     };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        const topId = activeModalStack[activeModalStack.length - 1];
+        if (topId === modalId) {
+          onCloseRef.current();
+        }
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('keydown', onKeyDown);
+
+      const idx = activeModalStack.lastIndexOf(modalId);
+      if (idx !== -1) activeModalStack.splice(idx, 1);
+
+      // If closed via UI (X / Cancel / Save / Escape) and our modal state is still top of history,
+      // pop it cleanly so hardware Back won't require a double press later.
+      const currentState = window.history.state as Record<string, unknown> | null;
+      if (!closedByPopstate && currentState?.__modalId === modalId) {
+        window.history.back();
+      }
+    };
+  }, [open]);
 
   return (
     <AnimatePresence>

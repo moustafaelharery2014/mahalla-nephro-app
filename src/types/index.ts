@@ -47,6 +47,18 @@ export interface RadiologyOrConsultNote {
   createdAtIso: string;
 }
 
+export interface TransferHistoryEntry {
+  id: string;
+  fromWard: string;
+  toWard: string;
+  fromBed?: string;
+  toBed?: string;
+  date: string; // YYYY-MM-DD
+  reason?: string;
+  transferredByName: string;
+  createdAtIso: string;
+}
+
 export interface Patient {
   id: string;
   name: string;
@@ -68,7 +80,13 @@ export interface Patient {
   generalExam: string;
   localExam: string;
 
-  // Tab 5 notes (append-safe timestamped notes)
+  // Ward transfer history (chronological)
+  transferHistory?: TransferHistoryEntry[];
+
+  // Per-patient custom ordering of Lab table columns (core keys + custom lab names)
+  labColumnOrder?: string[];
+
+  // Legacy Tab 5 notes (append-safe timestamped notes; preserved for backwards compatibility)
   ultrasoundNotes: RadiologyOrConsultNote[];
   otherRadiologyNotes: RadiologyOrConsultNote[];
   consultationsNotes: RadiologyOrConsultNote[];
@@ -177,6 +195,9 @@ export interface LabRecord {
   ph?: string;
   hco3?: string;
   pco2?: string;
+  // Dynamic comparable custom labs map (e.g., { ALB: '3.2', CRP: '48' })
+  customLabs?: Record<string, string>;
+  // Legacy free-text field (preserved read-only/optional for older documents)
   others?: string;
 
   // Urinalysis fields
@@ -186,11 +207,43 @@ export interface LabRecord {
   urinePus?: string;
   urineCasts?: string;
 
-  // Culture fields
+  // Legacy Culture fields (preserved for backwards compatibility with older docs)
   cultureSpecimen?: string;
   cultureOrganism?: string;
   cultureSensitivity?: string;
 
+  updatedBy: string;
+  updatedByName?: string;
+  updatedAt?: Timestamp | null;
+  createdAt?: Timestamp | null;
+}
+
+export type CultureStatus = 'pending' | 'positive' | 'no_growth';
+
+export interface CultureRecord {
+  id: string;
+  cultureName: string;
+  sampleDate: string; // YYYY-MM-DD
+  status: CultureStatus;
+  organism: string;
+  sensitiveAntibiotics: string;
+  notes: string;
+  updatedBy: string;
+  updatedByName?: string;
+  updatedAt?: Timestamp | null;
+  createdAt?: Timestamp | null;
+}
+
+export type ImagingStatus = 'pending' | 'done';
+export type ImagingContrast = 'Without Contrast' | 'With Contrast';
+
+export interface ImagingRecord {
+  id: string;
+  studyType: string;
+  contrast?: ImagingContrast | '';
+  date: string; // YYYY-MM-DD
+  status: ImagingStatus;
+  findings: string;
   updatedBy: string;
   updatedByName?: string;
   updatedAt?: Timestamp | null;

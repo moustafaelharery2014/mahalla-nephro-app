@@ -185,7 +185,11 @@ export const ArchivePage: React.FC = () => {
               key={p.id}
               className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 shadow-soft flex flex-col sm:flex-row sm:items-center justify-between gap-3"
             >
-              <Link to={`/patients/${p.id}`} className="flex-1 min-w-0 space-y-1.5">
+              <Link
+                to={`/patients/${p.id}`}
+                state={{ from: '/archive' }}
+                className="flex-1 min-w-0 space-y-1.5"
+              >
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-base font-extrabold text-slate-900 dark:text-white hover:text-brand-700 dark:hover:text-brand-400 transition">
                     {p.name}
