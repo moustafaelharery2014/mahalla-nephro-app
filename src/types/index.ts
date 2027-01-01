@@ -73,12 +73,19 @@ export interface Patient {
   status: PatientStatus;
 
   // Initial Assessment (Sheet Page 1)
+  complaintTags?: string[];
   complaintHpi: string;
+  pmhTags?: string[];
   pmh: string;
   provisionalDiagnosis: string;
   initialVitals: InitialVitals;
   generalExam: string;
   localExam: string;
+
+  // Optional Initial Imaging / ER POCUS stored on patient header
+  initialImagingType?: string;
+  initialImagingContrast?: ImagingContrast | '';
+  initialImagingFindings?: string;
 
   // Ward transfer history (chronological)
   transferHistory?: TransferHistoryEntry[];
@@ -102,6 +109,8 @@ export interface Patient {
     rbs?: number | null;
     k?: number | null;
     na?: number | null;
+    ca?: number | null;
+    alb?: number | null;
     hb?: number | null;
     ph?: number | null;
     hco3?: number | null;
@@ -293,10 +302,16 @@ export interface ConsultRecord {
   sex: PatientSex;
   referringDepartment: string; // e.g., الاستقبال / الباطنة / الجراحة
   complaintHpi: string;
+  complaintTags?: string[];
   pmh: string;
+  pmhTags?: string[];
   provisionalDiagnosis: string;
   initialVitals: InitialVitals;
   initialLabsText: string;
+  // Optional Initial Imaging / ER POCUS on Consult
+  initialImagingType?: string;
+  initialImagingContrast?: ImagingContrast | '';
+  initialImagingFindings?: string;
   // Optional structured key labs on consult for automatic carryover
   initialCr?: string;
   initialK?: string;
@@ -341,5 +356,7 @@ export interface CalculatorPrefill {
   pco2?: string;
   hco3?: string;
   na?: string;
-  defaultTab?: 'egfr' | 'abg' | 'bicarb' | 'ktv' | 'osmolality' | 'corrected_na';
+  ca?: string;
+  alb?: string;
+  defaultTab?: 'egfr' | 'abg' | 'bicarb' | 'ktv' | 'osmolality' | 'corrected_na' | 'corrected_ca';
 }

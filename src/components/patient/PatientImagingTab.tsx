@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Timestamp } from 'firebase/firestore';
-import { CheckCircle2, Clock, Pencil, Plus, Scan, Trash2 } from 'lucide-react';
+import { CheckCircle2, Clock, Pencil, Plus, Scan, ScanLine, Trash2 } from 'lucide-react';
 import {
   ImagingContrast,
   ImagingRecord,
@@ -26,6 +26,7 @@ interface Props {
   patient: Patient;
   imagingStudies: ImagingRecord[];
   onImagingChange: React.Dispatch<React.SetStateAction<ImagingRecord[]>>;
+  onEditInitialImaging?: () => void;
 }
 
 const CUSTOM_IMAGING_VALUE = '__custom__';
@@ -44,7 +45,8 @@ function sortImagingDesc(list: ImagingRecord[]): ImagingRecord[] {
 export const PatientImagingTab: React.FC<Props> = ({
   patient,
   imagingStudies,
-  onImagingChange
+  onImagingChange,
+  onEditInitialImaging
 }) => {
   const { profile } = useAuth();
   const patientId = patient.id;
@@ -171,6 +173,9 @@ export const PatientImagingTab: React.FC<Props> = ({
     }
   };
 
+  const hasInitialImaging = Boolean(
+    patient.initialImagingType?.trim() || patient.initialImagingFindings?.trim()
+  );
   const hasLegacyNotes =
     patient.ultrasoundNotes.length > 0 || patient.otherRadiologyNotes.length > 0;
 
@@ -215,7 +220,7 @@ export const PatientImagingTab: React.FC<Props> = ({
       </div>
 
       {/* Imaging Records */}
-      {imagingStudies.length === 0 && !hasLegacyNotes ? (
+      {imagingStudies.length === 0 && !hasInitialImaging && !hasLegacyNotes ? (
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 text-center">
           <p className="text-sm font-semibold text-slate-500 dark:text-slate-400">
             لا توجد أشعات مسجلة لهذا المريض بعد.
@@ -223,6 +228,59 @@ export const PatientImagingTab: React.FC<Props> = ({
         </div>
       ) : (
         <div className="space-y-3">
+          {/* Pinned Initial Imaging / ER POCUS card for side-by-side comparison with formal inpatient scans */}
+          {hasInitialImaging && (
+            <article className="rounded-2xl bg-teal-50/60 dark:bg-teal-950/25 border-2 border-teal-300/90 dark:border-teal-800/80 p-4 shadow-soft space-y-2.5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-teal-600 text-white shadow-xs">
+                    <ScanLine className="w-3 h-3" />
+                    Initial / الاستقبال
+                  </span>
+                  <span
+                    dir="ltr"
+                    className="ltr-field text-sm sm:text-base font-extrabold text-slate-900 dark:text-white"
+                  >
+                    {patient.initialImagingType || 'Initial Imaging'}
+                  </span>
+                  {patient.initialImagingContrast && (
+                    <span
+                      dir="ltr"
+                      className={`ltr-field px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                        patient.initialImagingContrast === 'With Contrast'
+                          ? 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-800'
+                          : 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-800'
+                      }`}
+                    >
+                      {patient.initialImagingContrast}
+                    </span>
+                  )}
+                  <span className="ltr-num px-2 py-0.5 rounded-lg bg-white/80 dark:bg-slate-900/80 border border-teal-200 dark:border-teal-800 text-xs font-bold text-slate-600 dark:text-slate-300">
+                    {patient.admissionDate}
+                  </span>
+                </div>
+
+                {onEditInitialImaging && (
+                  <button
+                    type="button"
+                    onClick={onEditInitialImaging}
+                    title="تعديل الأشعة الأولية"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-teal-300 dark:border-teal-700 text-teal-800 dark:text-teal-200 hover:bg-teal-100 dark:hover:bg-teal-900/50 text-xs font-bold transition shrink-0"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    تعديل
+                  </button>
+                )}
+              </div>
+
+              {patient.initialImagingFindings && (
+                <div className="rounded-xl bg-white/90 dark:bg-slate-950/70 border border-teal-200/80 dark:border-teal-900/60 p-3 text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                  {patient.initialImagingFindings}
+                </div>
+              )}
+            </article>
+          )}
+
           {imagingStudies.map((study) => (
             <article
               key={study.id}

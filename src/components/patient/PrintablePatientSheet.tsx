@@ -8,7 +8,12 @@ import {
   Patient,
   ProgressNote
 } from '../../types';
-import { ADMISSION_TYPE_META, ORIGIN_META } from '../../utils/constants';
+import {
+  ADMISSION_TYPE_META,
+  ORIGIN_META,
+  hasDclAlert,
+  orderComplaintTagsWithDclFirst
+} from '../../utils/constants';
 import { formatDateArabic, getCairoDateTimeLocal } from '../../utils/cairoTime';
 import { formatVitalDisplay, formatVitalWithUnit } from '../../utils/vitals';
 import {
@@ -57,6 +62,19 @@ export const PrintablePatientSheet: React.FC<Props> = ({
   const orderedLabCols = getOrderedLabColumns(patient.labColumnOrder, customLabNames);
   const hasAnyLegacyOthers = panelLabs.some((l) => Boolean(l.others?.trim()));
 
+  const isDcl = hasDclAlert(patient.complaintTags, patient.complaintHpi);
+  const orderedComplaints = (() => {
+    const base = orderComplaintTagsWithDclFirst(patient.complaintTags);
+    if (isDcl && !base.some((t) => t.toUpperCase() === 'DCL')) {
+      return ['DCL', ...base];
+    }
+    return base;
+  })();
+  const pmhTagsList = patient.pmhTags ?? [];
+  const hasInitialImaging = Boolean(
+    patient.initialImagingType?.trim() || patient.initialImagingFindings?.trim()
+  );
+
   const transfers = patient.transferHistory
     ? [...patient.transferHistory].sort((a, b) => {
         const cmp = (a.date || '').localeCompare(b.date || '');
@@ -100,6 +118,16 @@ export const PrintablePatientSheet: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* Prominent Red DCL Priority Alert Banner at Top of Sheet */}
+      {isDcl && (
+        <div className="mb-3 px-3 py-2 border-2 border-red-600 bg-red-50 text-red-900 rounded font-extrabold flex items-center justify-between">
+          <span>⚠ تنبيه إكلينيكي عاجل: اضطراب بدرجة الوعي (Disturbed Conscious Level)</span>
+          <span dir="ltr" className="ltr-field px-2 py-0.5 bg-red-600 text-white rounded text-xs">
+            DCL PRIORITY
+          </span>
+        </div>
+      )}
+
       {/* SECTION 1: Demographics & Initial Assessment */}
       <section className="mb-5 print-break-avoid">
         <h2 className="text-sm font-extrabold bg-teal-50 border border-teal-300 text-teal-900 px-3 py-1.5 mb-2">
@@ -113,6 +141,14 @@ export const PrintablePatientSheet: React.FC<Props> = ({
               </td>
               <td className="border border-slate-300 px-2.5 py-1.5 font-bold w-2/6">
                 {patient.name}
+                {isDcl && (
+                  <span
+                    dir="ltr"
+                    className="ltr-field mr-2 inline-block px-1.5 py-0.5 bg-red-600 text-white text-[10px] font-extrabold rounded"
+                  >
+                    DCL
+                  </span>
+                )}
               </td>
               <td className="border border-slate-300 px-2.5 py-1.5 font-bold bg-slate-50 w-1/6">
                 العمر / النوع
@@ -165,13 +201,45 @@ export const PrintablePatientSheet: React.FC<Props> = ({
         </table>
 
         <div className="grid grid-cols-2 gap-2 mb-2">
-          <div className="border border-slate-300 p-2">
-            <div className="font-bold text-slate-700 mb-0.5">Complaint &amp; HPI:</div>
-            <div className="whitespace-pre-wrap">{patient.complaintHpi || '—'}</div>
+          <div className="border border-slate-300 p-2 space-y-1">
+            <div className="font-bold text-slate-700">Complaint &amp; HPI:</div>
+            {orderedComplaints.length > 0 && (
+              <div dir="ltr" className="ltr-field flex flex-wrap gap-1">
+                {orderedComplaints.map((tag) => (
+                  <span
+                    key={tag}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                      tag.toUpperCase() === 'DCL'
+                        ? 'bg-red-600 text-white border-red-600'
+                        : 'bg-slate-100 text-slate-800 border-slate-300'
+                    }`}
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className="whitespace-pre-wrap">
+              {patient.complaintHpi || (orderedComplaints.length === 0 ? '—' : '')}
+            </div>
           </div>
-          <div className="border border-slate-300 p-2">
-            <div className="font-bold text-slate-700 mb-0.5">Past Medical History (PMH):</div>
-            <div className="whitespace-pre-wrap">{patient.pmh || '—'}</div>
+          <div className="border border-slate-300 p-2 space-y-1">
+            <div className="font-bold text-slate-700">Past Medical History (PMH):</div>
+            {pmhTagsList.length > 0 && (
+              <div dir="ltr" className="ltr-field flex flex-wrap gap-1">
+                {pmhTagsList.map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-800 border border-slate-300"
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className="whitespace-pre-wrap">
+              {patient.pmh || (pmhTagsList.length === 0 ? '—' : '')}
+            </div>
           </div>
         </div>
 
@@ -196,6 +264,24 @@ export const PrintablePatientSheet: React.FC<Props> = ({
             <div className="whitespace-pre-wrap">{patient.localExam || '—'}</div>
           </div>
         </div>
+
+        {/* Initial Imaging / ER POCUS summary inside Section 1 */}
+        {hasInitialImaging && (
+          <div className="mt-2 border border-teal-300 bg-teal-50/40 p-2">
+            <div className="font-bold text-teal-900 mb-0.5">
+              الأشعة الأولية / POCUS الاستقبال (Initial Imaging):{' '}
+              <span dir="ltr" className="ltr-field">
+                {patient.initialImagingType || 'Initial Imaging'}
+                {patient.initialImagingContrast ? ` (${patient.initialImagingContrast})` : ''}
+              </span>
+            </div>
+            {patient.initialImagingFindings && (
+              <div className="whitespace-pre-wrap text-[11px]">
+                {patient.initialImagingFindings}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Ward Transfer History */}
         {transfers.length > 0 && (
@@ -466,14 +552,15 @@ export const PrintablePatientSheet: React.FC<Props> = ({
       )}
 
       {/* SECTION 6: Imaging Studies */}
-      {(imagingStudies.length > 0 ||
+      {(hasInitialImaging ||
+        imagingStudies.length > 0 ||
         patient.ultrasoundNotes.length > 0 ||
         patient.otherRadiologyNotes.length > 0) && (
         <section className="mb-5 print-break-avoid">
           <h2 className="text-sm font-extrabold bg-teal-50 border border-teal-300 text-teal-900 px-3 py-1.5 mb-2">
             6. الأشعات والفحوصات التصويرية (Imaging)
           </h2>
-          {imagingStudies.length > 0 && (
+          {(hasInitialImaging || imagingStudies.length > 0) && (
             <table className="w-full border-collapse border border-slate-300 text-[11px] mb-2">
               <thead>
                 <tr className="bg-slate-100">
@@ -484,6 +571,25 @@ export const PrintablePatientSheet: React.FC<Props> = ({
                 </tr>
               </thead>
               <tbody>
+                {hasInitialImaging && (
+                  <tr className="bg-teal-50/40">
+                    <td className="border border-slate-300 px-2 py-1 ltr-num">
+                      {patient.admissionDate}
+                    </td>
+                    <td className="border border-slate-300 px-2 py-1 ltr-field font-bold">
+                      [Initial / الاستقبال] {patient.initialImagingType || 'Initial Imaging'}
+                      {patient.initialImagingContrast
+                        ? ` (${patient.initialImagingContrast})`
+                        : ''}
+                    </td>
+                    <td className="border border-slate-300 px-2 py-1 ltr-field font-bold">
+                      Initial
+                    </td>
+                    <td className="border border-slate-300 px-2 py-1 whitespace-pre-wrap">
+                      {patient.initialImagingFindings || '—'}
+                    </td>
+                  </tr>
+                )}
                 {imagingStudies.map((s) => (
                   <tr key={s.id}>
                     <td className="border border-slate-300 px-2 py-1 ltr-num">{s.date}</td>

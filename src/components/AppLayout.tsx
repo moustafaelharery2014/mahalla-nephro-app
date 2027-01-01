@@ -2,11 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  AlertTriangle,
   Archive,
   BarChart3,
   BellRing,
   Calculator,
+  CheckCircle2,
   ClipboardList,
+  CloudOff,
   Contrast,
   LogOut,
   ShieldCheck,
@@ -19,6 +22,11 @@ import { KidneyEmblem } from './KidneyEmblem';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAppData } from '../contexts/AppDataContext';
+import {
+  subscribeSyncToasts,
+  syncPendingWritesOnReconnect,
+  SyncToastMessage
+} from '../utils/offlineWrite';
 
 export const AppLayout: React.FC = () => {
   const { profile, isAdmin, signOut } = useAuth();
@@ -31,6 +39,10 @@ export const AppLayout: React.FC = () => {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
 
+  // Global offline/sync toast banner
+  const [syncToast, setSyncToast] = useState<SyncToastMessage | null>(null);
+  const syncToastTimerRef = useRef<number | null>(null);
+
   // Admin live pending registration toast banner (derived from single AppDataContext admin listener)
   const [pendingToast, setPendingToast] = useState<{ uid: string; displayName: string } | null>(
     null
@@ -41,13 +53,36 @@ export const AppLayout: React.FC = () => {
   const pendingCount = isAdmin ? pendingUsers.length : 0;
 
   useEffect(() => {
-    const onOnline = () => setIsOnline(true);
+    const onOnline = () => {
+      setIsOnline(true);
+      syncPendingWritesOnReconnect();
+    };
     const onOffline = () => setIsOnline(false);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    const unsub = subscribeSyncToasts((msg) => {
+      setSyncToast(msg);
+      if (syncToastTimerRef.current) {
+        window.clearTimeout(syncToastTimerRef.current);
+      }
+      syncToastTimerRef.current = window.setTimeout(
+        () => setSyncToast(null),
+        msg.variant === 'error' ? 7000 : 4500
+      );
+    });
+    return () => {
+      unsub();
+      if (syncToastTimerRef.current) {
+        window.clearTimeout(syncToastTimerRef.current);
+        syncToastTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -62,7 +97,6 @@ export const AppLayout: React.FC = () => {
     if (usersLoading) return;
 
     if (!initializedPendingRef.current) {
-      // Initial snapshot load: record existing pending users without firing a false toast
       seenPendingUidsRef.current = new Set(pendingUsers.map((u) => u.uid));
       initializedPendingRef.current = true;
       return;
@@ -150,6 +184,66 @@ export const AppLayout: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col">
+      {/* Slim Offline Status Top Banner */}
+      <AnimatePresence>
+        {!isOnline && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            className="no-print overflow-hidden bg-amber-500 dark:bg-amber-600 text-slate-950 dark:text-white"
+          >
+            <div className="max-w-7xl mx-auto px-3.5 py-1.5 flex items-center justify-center gap-2 text-[11px] sm:text-xs font-extrabold text-center">
+              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              <span>وضع بدون إنترنت — التعديلات تُحفظ محلياً وستُرفع تلقائياً عند عودة الاتصال</span>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Global Offline-Queue / Cloud-Sync / Write-Error Toast */}
+      <AnimatePresence>
+        {syncToast && (
+          <motion.div
+            key={syncToast.id}
+            initial={{ opacity: 0, y: -20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -20 }}
+            transition={{ duration: 0.18 }}
+            className="no-print fixed top-16 inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 z-50 max-w-md w-auto sm:w-full"
+          >
+            <div
+              className={`rounded-2xl shadow-2xl px-4 py-3 flex items-center justify-between gap-2.5 border ${
+                syncToast.variant === 'synced'
+                  ? 'bg-emerald-700 text-white border-emerald-500'
+                  : syncToast.variant === 'error'
+                  ? 'bg-rose-700 text-white border-rose-500'
+                  : 'bg-amber-950 text-amber-100 border-amber-600/70'
+              }`}
+            >
+              <div className="flex items-center gap-2 text-xs font-bold min-w-0">
+                {syncToast.variant === 'synced' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-200" />
+                ) : syncToast.variant === 'error' ? (
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-200" />
+                ) : (
+                  <CloudOff className="w-4 h-4 shrink-0 text-amber-300" />
+                )}
+                <span className="leading-snug">{syncToast.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSyncToast(null)}
+                aria-label="إغلاق"
+                className="p-1 rounded-lg hover:bg-white/10 transition shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Admin Real-Time Pending Registration Toast Banner */}
       <AnimatePresence>
         {pendingToast && (

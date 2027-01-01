@@ -1,17 +1,21 @@
 import {
-  addDoc,
   arrayUnion,
   collection,
   deleteDoc,
   deleteField,
   doc,
+  DocumentReference,
   DocumentSnapshot,
   getDoc,
+  getDocFromCache,
   getDocs,
+  getDocsFromCache,
   limit,
   onSnapshot,
   orderBy,
+  Query,
   query,
+  QuerySnapshot,
   serverTimestamp,
   setDoc,
   startAfter,
@@ -29,6 +33,7 @@ import {
   DepartmentSettings,
   DrugRecord,
   HdSession,
+  ImagingContrast,
   ImagingRecord,
   LabRecord,
   Patient,
@@ -42,8 +47,43 @@ import {
 import { DEFAULT_WARDS } from '../utils/constants';
 import { getCairoDateString, getCairoShiftDate } from '../utils/cairoTime';
 import { parseNumericValue } from '../utils/numeric';
+import { commitOfflineSafe } from '../utils/offlineWrite';
 import { mergeWardLists, normalizeWardName } from '../utils/wards';
 import { requireDb } from './firebase';
+
+// ============================================================================
+// Offline-Safe On-Demand Read Helpers
+// ============================================================================
+
+async function getDocOfflineSafe<T>(ref: DocumentReference<T>): Promise<DocumentSnapshot<T>> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return getDocFromCache(ref);
+  }
+  try {
+    return await getDoc(ref);
+  } catch (err) {
+    try {
+      return await getDocFromCache(ref);
+    } catch {
+      throw err;
+    }
+  }
+}
+
+async function getDocsOfflineSafe<T>(q: Query<T>): Promise<QuerySnapshot<T>> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return getDocsFromCache(q);
+  }
+  try {
+    return await getDocs(q);
+  } catch (err) {
+    try {
+      return await getDocsFromCache(q);
+    } catch {
+      throw err;
+    }
+  }
+}
 
 // ============================================================================
 // Department Settings (Wards / ICUs) — One-Time Cached Read (No onSnapshot)
@@ -52,7 +92,7 @@ import { requireDb } from './firebase';
 export async function fetchDepartmentSettingsOnce(): Promise<DepartmentSettings> {
   const db = requireDb();
   try {
-    const snap = await getDoc(doc(db, 'settings', 'department'));
+    const snap = await getDocOfflineSafe(doc(db, 'settings', 'department'));
     if (snap.exists()) {
       const data = snap.data();
       const rawWards =
@@ -76,14 +116,16 @@ export async function saveDepartmentWards(wards: string[], actorName: string): P
   const db = requireDb();
   const cleaned = mergeWardLists(wards);
   const finalWards = cleaned.length > 0 ? cleaned : DEFAULT_WARDS;
-  await setDoc(
-    doc(db, 'settings', 'department'),
-    {
-      wards: finalWards,
-      updatedBy: actorName,
-      updatedAt: serverTimestamp()
-    },
-    { merge: true }
+  await commitOfflineSafe(
+    setDoc(
+      doc(db, 'settings', 'department'),
+      {
+        wards: finalWards,
+        updatedBy: actorName,
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    )
   );
   return finalWards;
 }
@@ -134,23 +176,27 @@ export function subscribeAllUsers(
 
 export async function updateUserStatus(uid: string, status: UserStatus): Promise<void> {
   const db = requireDb();
-  await updateDoc(doc(db, 'users', uid), {
-    status,
-    updatedAt: serverTimestamp()
-  });
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'users', uid), {
+      status,
+      updatedAt: serverTimestamp()
+    })
+  );
 }
 
 export async function updateUserRole(uid: string, role: UserRole): Promise<void> {
   const db = requireDb();
-  await updateDoc(doc(db, 'users', uid), {
-    role,
-    updatedAt: serverTimestamp()
-  });
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'users', uid), {
+      role,
+      updatedAt: serverTimestamp()
+    })
+  );
 }
 
 export async function deleteUserProfileAdmin(uid: string): Promise<void> {
   const db = requireDb();
-  await deleteDoc(doc(db, 'users', uid));
+  await commitOfflineSafe(deleteDoc(doc(db, 'users', uid)));
 }
 
 // ============================================================================
@@ -167,8 +213,20 @@ function mapPatientDoc(id: string, data: Record<string, unknown>): Patient {
     ? (data.transferHistory as TransferHistoryEntry[])
     : [];
   const labColumnOrder = Array.isArray(data.labColumnOrder)
-    ? (data.labColumnOrder.filter((v): v is string => typeof v === 'string'))
+    ? data.labColumnOrder.filter((v): v is string => typeof v === 'string')
     : undefined;
+  const complaintTags = Array.isArray(data.complaintTags)
+    ? data.complaintTags.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : [];
+  const pmhTags = Array.isArray(data.pmhTags)
+    ? data.pmhTags.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : [];
+  const initialImagingType =
+    typeof data.initialImagingType === 'string' ? data.initialImagingType.trim() : '';
+  const initialImagingContrast =
+    (data.initialImagingContrast as ImagingContrast | '' | undefined) ?? '';
+  const initialImagingFindings =
+    typeof data.initialImagingFindings === 'string' ? data.initialImagingFindings : '';
 
   return {
     id,
@@ -183,7 +241,9 @@ function mapPatientDoc(id: string, data: Record<string, unknown>): Patient {
     origin: (data.origin as Patient['origin']) ?? 'direct',
     status: (data.status as Patient['status']) ?? 'active',
     complaintHpi: String(data.complaintHpi ?? ''),
+    ...(complaintTags.length > 0 ? { complaintTags } : {}),
     pmh: String(data.pmh ?? ''),
+    ...(pmhTags.length > 0 ? { pmhTags } : {}),
     provisionalDiagnosis: String(data.provisionalDiagnosis ?? ''),
     initialVitals: {
       bp: vitals.bp ?? '',
@@ -195,6 +255,9 @@ function mapPatientDoc(id: string, data: Record<string, unknown>): Patient {
     },
     generalExam: String(data.generalExam ?? ''),
     localExam: String(data.localExam ?? ''),
+    ...(initialImagingType ? { initialImagingType } : {}),
+    ...(initialImagingContrast ? { initialImagingContrast } : {}),
+    ...(initialImagingFindings ? { initialImagingFindings } : {}),
     ...(transferHistory.length > 0 ? { transferHistory } : {}),
     ...(labColumnOrder && labColumnOrder.length > 0 ? { labColumnOrder } : {}),
     ultrasoundNotes: Array.isArray(data.ultrasoundNotes)
@@ -246,9 +309,13 @@ export function subscribeActivePatients(
 
 export async function fetchPatientByIdOnce(patientId: string): Promise<Patient | null> {
   const db = requireDb();
-  const snap = await getDoc(doc(db, 'patients', patientId));
-  if (!snap.exists()) return null;
-  return mapPatientDoc(snap.id, snap.data());
+  try {
+    const snap = await getDocOfflineSafe(doc(db, 'patients', patientId));
+    if (!snap.exists()) return null;
+    return mapPatientDoc(snap.id, snap.data());
+  } catch {
+    return null;
+  }
 }
 
 export interface ArchivedPageResult {
@@ -274,7 +341,7 @@ export async function fetchArchivedPatientsPage(
       ...(cursor ? [startAfter(cursor)] : []),
       limit(pageSize + 1)
     ];
-    const snap = await getDocs(query(collection(db, 'patients'), ...constraints));
+    const snap = await getDocsOfflineSafe(query(collection(db, 'patients'), ...constraints));
     const hasMore = snap.docs.length > pageSize;
     const slice = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
     const patients = slice
@@ -287,7 +354,7 @@ export async function fetchArchivedPatientsPage(
     };
   } catch {
     // Defensive fallback sorted strictly client-side (no composite index)
-    const snap = await getDocs(
+    const snap = await getDocsOfflineSafe(
       query(collection(db, 'patients'), where('status', '==', 'archived'))
     );
     const all = snap.docs.map((d) => mapPatientDoc(d.id, d.data()));
@@ -324,19 +391,27 @@ export async function createPatient(
   const db = requireDb();
   const normalizedWard = normalizeWardName(input.ward) || DEFAULT_WARDS[0];
   const cleanedBedOrRoom = input.bedOrRoom ? input.bedOrRoom.trim() : '';
-  const ref = await addDoc(collection(db, 'patients'), {
-    ...input,
-    ward: normalizedWard,
-    bedOrRoom: cleanedBedOrRoom,
-    status: 'active',
-    ultrasoundNotes: [],
-    otherRadiologyNotes: [],
-    consultationsNotes: [],
-    createdBy: actorName,
-    createdAt: serverTimestamp(),
-    updatedBy: actorName,
-    updatedAt: serverTimestamp()
-  });
+  const ref = doc(collection(db, 'patients'));
+  await commitOfflineSafe(
+    setDoc(ref, {
+      ...input,
+      ward: normalizedWard,
+      bedOrRoom: cleanedBedOrRoom,
+      complaintTags: input.complaintTags ?? [],
+      pmhTags: input.pmhTags ?? [],
+      initialImagingType: input.initialImagingType?.trim() ?? '',
+      initialImagingContrast: input.initialImagingContrast ?? '',
+      initialImagingFindings: input.initialImagingFindings?.trim() ?? '',
+      status: 'active',
+      ultrasoundNotes: [],
+      otherRadiologyNotes: [],
+      consultationsNotes: [],
+      createdBy: actorName,
+      createdAt: serverTimestamp(),
+      updatedBy: actorName,
+      updatedAt: serverTimestamp()
+    })
+  );
   return ref.id;
 }
 
@@ -354,11 +429,21 @@ export async function updatePatientHeader(
   if (rest.bedOrRoom !== undefined) {
     payload.bedOrRoom = rest.bedOrRoom ? rest.bedOrRoom.trim() : '';
   }
-  await updateDoc(doc(db, 'patients', patientId), {
-    ...payload,
-    updatedBy: actorName,
-    updatedAt: serverTimestamp()
-  });
+  if (rest.initialImagingType !== undefined) {
+    payload.initialImagingType = rest.initialImagingType ? rest.initialImagingType.trim() : '';
+  }
+  if (rest.initialImagingFindings !== undefined) {
+    payload.initialImagingFindings = rest.initialImagingFindings
+      ? rest.initialImagingFindings.trim()
+      : '';
+  }
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'patients', patientId), {
+      ...payload,
+      updatedBy: actorName,
+      updatedAt: serverTimestamp()
+    })
+  );
 }
 
 export async function transferPatientWard(
@@ -392,13 +477,15 @@ export async function transferPatientWard(
     createdAtIso: new Date().toISOString()
   };
 
-  await updateDoc(doc(db, 'patients', patientId), {
-    ward: normalizedToWard,
-    bedOrRoom: cleanedToBed,
-    transferHistory: arrayUnion(entry),
-    updatedBy: actorName,
-    updatedAt: serverTimestamp()
-  });
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'patients', patientId), {
+      ward: normalizedToWard,
+      bedOrRoom: cleanedToBed,
+      transferHistory: arrayUnion(entry),
+      updatedBy: actorName,
+      updatedAt: serverTimestamp()
+    })
+  );
 }
 
 export async function updatePatientLabColumnOrder(
@@ -407,11 +494,13 @@ export async function updatePatientLabColumnOrder(
   actorName: string
 ): Promise<void> {
   const db = requireDb();
-  await updateDoc(doc(db, 'patients', patientId), {
-    labColumnOrder: order,
-    updatedBy: actorName,
-    updatedAt: serverTimestamp()
-  });
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'patients', patientId), {
+      labColumnOrder: order,
+      updatedBy: actorName,
+      updatedAt: serverTimestamp()
+    })
+  );
 }
 
 export async function appendPatientTab5Note(
@@ -421,11 +510,13 @@ export async function appendPatientTab5Note(
   actorName: string
 ): Promise<void> {
   const db = requireDb();
-  await updateDoc(doc(db, 'patients', patientId), {
-    [field]: arrayUnion(note),
-    updatedBy: actorName,
-    updatedAt: serverTimestamp()
-  });
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'patients', patientId), {
+      [field]: arrayUnion(note),
+      updatedBy: actorName,
+      updatedAt: serverTimestamp()
+    })
+  );
 }
 
 export async function archivePatient(
@@ -435,15 +526,17 @@ export async function archivePatient(
   actorName: string
 ): Promise<void> {
   const db = requireDb();
-  await updateDoc(doc(db, 'patients', patientId), {
-    status: 'archived',
-    archiveOutcome: outcome,
-    archiveNotes: archiveNotes.trim(),
-    archivedAt: serverTimestamp(),
-    archivedBy: actorName,
-    updatedBy: actorName,
-    updatedAt: serverTimestamp()
-  });
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'patients', patientId), {
+      status: 'archived',
+      archiveOutcome: outcome,
+      archiveNotes: archiveNotes.trim(),
+      archivedAt: serverTimestamp(),
+      archivedBy: actorName,
+      updatedBy: actorName,
+      updatedAt: serverTimestamp()
+    })
+  );
 }
 
 export async function restoreArchivedPatient(
@@ -454,14 +547,16 @@ export async function restoreArchivedPatient(
 ): Promise<void> {
   const db = requireDb();
   const normalizedWard = normalizeWardName(ward) || DEFAULT_WARDS[0];
-  await updateDoc(doc(db, 'patients', patientId), {
-    status: 'active',
-    ward: normalizedWard,
-    archivedAt: deleteField(),
-    ...(bedOrRoom !== undefined ? { bedOrRoom: bedOrRoom.trim() } : {}),
-    updatedBy: actorName,
-    updatedAt: serverTimestamp()
-  });
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'patients', patientId), {
+      status: 'active',
+      ward: normalizedWard,
+      archivedAt: deleteField(),
+      ...(bedOrRoom !== undefined ? { bedOrRoom: bedOrRoom.trim() } : {}),
+      updatedBy: actorName,
+      updatedAt: serverTimestamp()
+    })
+  );
 }
 
 /**
@@ -478,14 +573,14 @@ export async function hardDeletePatientAdmin(patientId: string): Promise<void> {
     'imaging'
   ] as const;
   for (const sub of subNames) {
-    const snap = await getDocs(collection(db, 'patients', patientId, sub));
+    const snap = await getDocsOfflineSafe(collection(db, 'patients', patientId, sub));
     if (!snap.empty) {
       const batch = writeBatch(db);
       snap.docs.forEach((d) => batch.delete(d.ref));
-      await batch.commit();
+      await commitOfflineSafe(batch.commit());
     }
   }
-  await deleteDoc(doc(db, 'patients', patientId));
+  await commitOfflineSafe(deleteDoc(doc(db, 'patients', patientId)));
 }
 
 // ============================================================================
@@ -495,7 +590,7 @@ export async function hardDeletePatientAdmin(patientId: string): Promise<void> {
 
 export async function fetchProgressNotesOnce(patientId: string): Promise<ProgressNote[]> {
   const db = requireDb();
-  const snap = await getDocs(collection(db, 'patients', patientId, 'progressNotes'));
+  const snap = await getDocsOfflineSafe(collection(db, 'patients', patientId, 'progressNotes'));
   const list: ProgressNote[] = snap.docs.map((d) => {
     const data = d.data();
     const vitals = data.vitals as ProgressNote['vitals'] | undefined;
@@ -550,7 +645,7 @@ export async function addProgressNote(
   }
 
   batch.update(patientRef, patientPatch);
-  await batch.commit();
+  await commitOfflineSafe(batch.commit());
   return noteRef.id;
 }
 
@@ -580,7 +675,7 @@ export async function updateProgressNote(
     });
   }
 
-  await batch.commit();
+  await commitOfflineSafe(batch.commit());
 }
 
 export async function deleteSubcollectionDoc(
@@ -589,7 +684,7 @@ export async function deleteSubcollectionDoc(
   docId: string
 ): Promise<void> {
   const db = requireDb();
-  await deleteDoc(doc(db, 'patients', patientId, subcollection, docId));
+  await commitOfflineSafe(deleteDoc(doc(db, 'patients', patientId, subcollection, docId)));
 }
 
 export const deleteSubcollectionDocAdmin = deleteSubcollectionDoc;
@@ -600,7 +695,7 @@ export const deleteSubcollectionDocAdmin = deleteSubcollectionDoc;
 
 export async function fetchDrugsOnce(patientId: string): Promise<DrugRecord[]> {
   const db = requireDb();
-  const snap = await getDocs(collection(db, 'patients', patientId, 'drugs'));
+  const snap = await getDocsOfflineSafe(collection(db, 'patients', patientId, 'drugs'));
   const list: DrugRecord[] = snap.docs.map((d) => {
     const data = d.data();
     return {
@@ -654,15 +749,18 @@ export async function addDrug(
   actorName: string
 ): Promise<string> {
   const db = requireDb();
-  const ref = await addDoc(collection(db, 'patients', patientId, 'drugs'), {
-    ...input,
-    status: 'active',
-    stoppedAt: null,
-    stoppedBy: null,
-    updatedBy: actorName,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp()
-  });
+  const ref = doc(collection(db, 'patients', patientId, 'drugs'));
+  await commitOfflineSafe(
+    setDoc(ref, {
+      ...input,
+      status: 'active',
+      stoppedAt: null,
+      stoppedBy: null,
+      updatedBy: actorName,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    })
+  );
   return ref.id;
 }
 
@@ -676,12 +774,14 @@ export async function updateDrugTypoFix(
   actorName: string
 ): Promise<void> {
   const db = requireDb();
-  await updateDoc(doc(db, 'patients', patientId, 'drugs', drugId), {
-    ...input,
-    updatedBy: actorName,
-    updatedByName: actorName,
-    updatedAt: serverTimestamp()
-  });
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'patients', patientId, 'drugs', drugId), {
+      ...input,
+      updatedBy: actorName,
+      updatedByName: actorName,
+      updatedAt: serverTimestamp()
+    })
+  );
 }
 
 /**
@@ -734,7 +834,7 @@ export async function adjustDrugDoseBatch(
     updatedAt: serverTimestamp()
   });
 
-  await batch.commit();
+  await commitOfflineSafe(batch.commit());
   return { newId: newRef.id, todayCairo, adjustmentNote };
 }
 
@@ -744,13 +844,15 @@ export async function stopDrug(
   actorName: string
 ): Promise<void> {
   const db = requireDb();
-  await updateDoc(doc(db, 'patients', patientId, 'drugs', drugId), {
-    status: 'stopped',
-    stoppedAt: getCairoDateString(),
-    stoppedBy: actorName,
-    updatedBy: actorName,
-    updatedAt: serverTimestamp()
-  });
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'patients', patientId, 'drugs', drugId), {
+      status: 'stopped',
+      stoppedAt: getCairoDateString(),
+      stoppedBy: actorName,
+      updatedBy: actorName,
+      updatedAt: serverTimestamp()
+    })
+  );
 }
 
 export async function resumeDrug(
@@ -759,16 +861,18 @@ export async function resumeDrug(
   actorName: string
 ): Promise<void> {
   const db = requireDb();
-  await updateDoc(doc(db, 'patients', patientId, 'drugs', drugId), {
-    status: 'active',
-    stoppedAt: null,
-    stoppedBy: null,
-    adjustedAt: null,
-    adjustedBy: null,
-    adjustmentNote: null,
-    updatedBy: actorName,
-    updatedAt: serverTimestamp()
-  });
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'patients', patientId, 'drugs', drugId), {
+      status: 'active',
+      stoppedAt: null,
+      stoppedBy: null,
+      adjustedAt: null,
+      adjustedBy: null,
+      adjustmentNote: null,
+      updatedBy: actorName,
+      updatedAt: serverTimestamp()
+    })
+  );
 }
 
 // ============================================================================
@@ -777,7 +881,7 @@ export async function resumeDrug(
 
 export async function fetchLabsOnce(patientId: string): Promise<LabRecord[]> {
   const db = requireDb();
-  const snap = await getDocs(collection(db, 'patients', patientId, 'labs'));
+  const snap = await getDocsOfflineSafe(collection(db, 'patients', patientId, 'labs'));
   const list: LabRecord[] = snap.docs.map((d) => {
     const data = d.data();
     return {
@@ -851,6 +955,24 @@ function extractLatestLabsDotPatch(
   mapNumeric('ph', input.ph);
   mapNumeric('hco3', input.hco3);
   mapNumeric('pco2', input.pco2);
+
+  // Also capture Ca (from core field or customLabs) & ALB (from customLabs) for Corrected Calcium pre-fill
+  let caSource = input.ca;
+  let albSource: string | undefined;
+  if (input.customLabs) {
+    for (const [key, value] of Object.entries(input.customLabs)) {
+      const trimmed = key.trim();
+      if (!caSource && /^ca$/i.test(trimmed)) {
+        caSource = value;
+      }
+      if (!albSource && /^(alb|albumin)$/i.test(trimmed)) {
+        albSource = value;
+      }
+    }
+  }
+  mapNumeric('ca', caSource);
+  mapNumeric('alb', albSource);
+
   if (Object.keys(dotPatch).length > 0 && input.date) {
     dotPatch['latestLabs.date'] = input.date;
   }
@@ -884,7 +1006,7 @@ export async function addLabRecord(
     }
   }
 
-  await batch.commit();
+  await commitOfflineSafe(batch.commit());
   return labRef.id;
 }
 
@@ -915,7 +1037,7 @@ export async function updateLabRecord(
     }
   }
 
-  await batch.commit();
+  await commitOfflineSafe(batch.commit());
 }
 
 // ============================================================================
@@ -924,7 +1046,7 @@ export async function updateLabRecord(
 
 export async function fetchHdSessionsOnce(patientId: string): Promise<HdSession[]> {
   const db = requireDb();
-  const snap = await getDocs(collection(db, 'patients', patientId, 'hdSessions'));
+  const snap = await getDocsOfflineSafe(collection(db, 'patients', patientId, 'hdSessions'));
   const list: HdSession[] = snap.docs.map((d) => {
     const data = d.data();
     return {
@@ -973,12 +1095,15 @@ export async function addHdSession(
   actorName: string
 ): Promise<string> {
   const db = requireDb();
-  const ref = await addDoc(collection(db, 'patients', patientId, 'hdSessions'), {
-    ...input,
-    updatedBy: actorName,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp()
-  });
+  const ref = doc(collection(db, 'patients', patientId, 'hdSessions'));
+  await commitOfflineSafe(
+    setDoc(ref, {
+      ...input,
+      updatedBy: actorName,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    })
+  );
   return ref.id;
 }
 
@@ -989,12 +1114,14 @@ export async function updateHdSession(
   actorName: string
 ): Promise<void> {
   const db = requireDb();
-  await updateDoc(doc(db, 'patients', patientId, 'hdSessions', sessionId), {
-    ...input,
-    updatedBy: actorName,
-    updatedByName: actorName,
-    updatedAt: serverTimestamp()
-  });
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'patients', patientId, 'hdSessions', sessionId), {
+      ...input,
+      updatedBy: actorName,
+      updatedByName: actorName,
+      updatedAt: serverTimestamp()
+    })
+  );
 }
 
 // ============================================================================
@@ -1003,7 +1130,7 @@ export async function updateHdSession(
 
 export async function fetchCulturesOnce(patientId: string): Promise<CultureRecord[]> {
   const db = requireDb();
-  const snap = await getDocs(collection(db, 'patients', patientId, 'cultures'));
+  const snap = await getDocsOfflineSafe(collection(db, 'patients', patientId, 'cultures'));
   const list: CultureRecord[] = snap.docs.map((d) => {
     const data = d.data();
     return {
@@ -1041,12 +1168,15 @@ export async function addCultureRecord(
   actorName: string
 ): Promise<string> {
   const db = requireDb();
-  const ref = await addDoc(collection(db, 'patients', patientId, 'cultures'), {
-    ...input,
-    updatedBy: actorName,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp()
-  });
+  const ref = doc(collection(db, 'patients', patientId, 'cultures'));
+  await commitOfflineSafe(
+    setDoc(ref, {
+      ...input,
+      updatedBy: actorName,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    })
+  );
   return ref.id;
 }
 
@@ -1057,12 +1187,14 @@ export async function updateCultureRecord(
   actorName: string
 ): Promise<void> {
   const db = requireDb();
-  await updateDoc(doc(db, 'patients', patientId, 'cultures', cultureId), {
-    ...input,
-    updatedBy: actorName,
-    updatedByName: actorName,
-    updatedAt: serverTimestamp()
-  });
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'patients', patientId, 'cultures', cultureId), {
+      ...input,
+      updatedBy: actorName,
+      updatedByName: actorName,
+      updatedAt: serverTimestamp()
+    })
+  );
 }
 
 // ============================================================================
@@ -1071,7 +1203,7 @@ export async function updateCultureRecord(
 
 export async function fetchImagingRecordsOnce(patientId: string): Promise<ImagingRecord[]> {
   const db = requireDb();
-  const snap = await getDocs(collection(db, 'patients', patientId, 'imaging'));
+  const snap = await getDocsOfflineSafe(collection(db, 'patients', patientId, 'imaging'));
   const list: ImagingRecord[] = snap.docs.map((d) => {
     const data = d.data();
     return {
@@ -1108,12 +1240,15 @@ export async function addImagingRecord(
   actorName: string
 ): Promise<string> {
   const db = requireDb();
-  const ref = await addDoc(collection(db, 'patients', patientId, 'imaging'), {
-    ...input,
-    updatedBy: actorName,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp()
-  });
+  const ref = doc(collection(db, 'patients', patientId, 'imaging'));
+  await commitOfflineSafe(
+    setDoc(ref, {
+      ...input,
+      updatedBy: actorName,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    })
+  );
   return ref.id;
 }
 
@@ -1124,12 +1259,14 @@ export async function updateImagingRecord(
   actorName: string
 ): Promise<void> {
   const db = requireDb();
-  await updateDoc(doc(db, 'patients', patientId, 'imaging', imagingId), {
-    ...input,
-    updatedBy: actorName,
-    updatedByName: actorName,
-    updatedAt: serverTimestamp()
-  });
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'patients', patientId, 'imaging', imagingId), {
+      ...input,
+      updatedBy: actorName,
+      updatedByName: actorName,
+      updatedAt: serverTimestamp()
+    })
+  );
 }
 
 // ============================================================================
@@ -1138,6 +1275,19 @@ export async function updateImagingRecord(
 
 function mapConsultDoc(id: string, data: Record<string, unknown>): ConsultRecord {
   const vitals = (data.initialVitals as Record<string, string> | undefined) ?? {};
+  const complaintTags = Array.isArray(data.complaintTags)
+    ? data.complaintTags.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : [];
+  const pmhTags = Array.isArray(data.pmhTags)
+    ? data.pmhTags.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : [];
+  const initialImagingType =
+    typeof data.initialImagingType === 'string' ? data.initialImagingType.trim() : '';
+  const initialImagingContrast =
+    (data.initialImagingContrast as ImagingContrast | '' | undefined) ?? '';
+  const initialImagingFindings =
+    typeof data.initialImagingFindings === 'string' ? data.initialImagingFindings : '';
+
   return {
     id,
     consultType: (data.consultType as ConsultRecord['consultType']) ?? 'er',
@@ -1148,7 +1298,9 @@ function mapConsultDoc(id: string, data: Record<string, unknown>): ConsultRecord
     sex: (data.sex as 'male' | 'female') ?? 'male',
     referringDepartment: String(data.referringDepartment ?? ''),
     complaintHpi: String(data.complaintHpi ?? ''),
+    ...(complaintTags.length > 0 ? { complaintTags } : {}),
     pmh: String(data.pmh ?? ''),
+    ...(pmhTags.length > 0 ? { pmhTags } : {}),
     provisionalDiagnosis: String(data.provisionalDiagnosis ?? ''),
     initialVitals: {
       bp: vitals.bp ?? '',
@@ -1159,6 +1311,9 @@ function mapConsultDoc(id: string, data: Record<string, unknown>): ConsultRecord
       ...(vitals.rbs ? { rbs: vitals.rbs } : {})
     },
     initialLabsText: String(data.initialLabsText ?? ''),
+    ...(initialImagingType ? { initialImagingType } : {}),
+    ...(initialImagingContrast ? { initialImagingContrast } : {}),
+    ...(initialImagingFindings ? { initialImagingFindings } : {}),
     initialCr: data.initialCr ? String(data.initialCr) : '',
     initialK: data.initialK ? String(data.initialK) : '',
     initialNa: data.initialNa ? String(data.initialNa) : '',
@@ -1240,14 +1395,22 @@ export async function createConsult(
   actorName: string
 ): Promise<string> {
   const db = requireDb();
-  const ref = await addDoc(collection(db, 'consults'), {
-    ...input,
-    status: 'in_progress',
-    createdBy: actorName,
-    createdAt: serverTimestamp(),
-    updatedBy: actorName,
-    updatedAt: serverTimestamp()
-  });
+  const ref = doc(collection(db, 'consults'));
+  await commitOfflineSafe(
+    setDoc(ref, {
+      ...input,
+      complaintTags: input.complaintTags ?? [],
+      pmhTags: input.pmhTags ?? [],
+      initialImagingType: input.initialImagingType?.trim() ?? '',
+      initialImagingContrast: input.initialImagingContrast ?? '',
+      initialImagingFindings: input.initialImagingFindings?.trim() ?? '',
+      status: 'in_progress',
+      createdBy: actorName,
+      createdAt: serverTimestamp(),
+      updatedBy: actorName,
+      updatedAt: serverTimestamp()
+    })
+  );
   return ref.id;
 }
 
@@ -1258,16 +1421,27 @@ export async function updateConsultDetails(
 ): Promise<void> {
   const db = requireDb();
   const { id: _ignore, ...rest } = patch as Partial<ConsultRecord> & { id?: string };
-  await updateDoc(doc(db, 'consults', consultId), {
-    ...rest,
-    updatedBy: actorName,
-    updatedAt: serverTimestamp()
-  });
+  const payload: Record<string, unknown> = { ...rest };
+  if (rest.initialImagingType !== undefined) {
+    payload.initialImagingType = rest.initialImagingType ? rest.initialImagingType.trim() : '';
+  }
+  if (rest.initialImagingFindings !== undefined) {
+    payload.initialImagingFindings = rest.initialImagingFindings
+      ? rest.initialImagingFindings.trim()
+      : '';
+  }
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'consults', consultId), {
+      ...payload,
+      updatedBy: actorName,
+      updatedAt: serverTimestamp()
+    })
+  );
 }
 
 /**
  * Atomically converts an open consult into an active patient carrying over
- * demographics, HPI, PMH, diagnosis, vitals, initial labs, and notes.
+ * demographics, HPI/tags, PMH/tags, diagnosis, vitals, initial imaging, initial labs, and notes.
  */
 export async function convertConsultToPatient(
   consult: ConsultRecord,
@@ -1315,16 +1489,25 @@ export async function convertConsultToPatient(
     ward: normalizedWard,
     bedOrRoom: cleanedBedOrRoom,
     admissionType: options.admissionType,
-    followUpType: options.followUpType.trim() || (consult.consultType === 'er' ? 'متابعة بعد عرض الاستقبال' : `عرض من ${consult.referringDepartment || 'قسم آخر'}`),
+    followUpType:
+      options.followUpType.trim() ||
+      (consult.consultType === 'er'
+        ? 'متابعة بعد عرض الاستقبال'
+        : `عرض من ${consult.referringDepartment || 'قسم آخر'}`),
     admissionDate: todayYmd,
     origin,
     status: 'active',
     complaintHpi: consult.complaintHpi,
+    complaintTags: consult.complaintTags ?? [],
     pmh: consult.pmh,
+    pmhTags: consult.pmhTags ?? [],
     provisionalDiagnosis: consult.provisionalDiagnosis,
     initialVitals: consult.initialVitals,
     generalExam: consult.notes ? `ملاحظات العرض المبدئي: ${consult.notes}` : '',
     localExam: '',
+    initialImagingType: consult.initialImagingType?.trim() ?? '',
+    initialImagingContrast: consult.initialImagingContrast ?? '',
+    initialImagingFindings: consult.initialImagingFindings?.trim() ?? '',
     ultrasoundNotes: [],
     otherRadiologyNotes: [],
     consultationsNotes: consult.referringDepartment
@@ -1378,7 +1561,7 @@ export async function convertConsultToPatient(
     updatedAt: serverTimestamp()
   });
 
-  await batch.commit();
+  await commitOfflineSafe(batch.commit());
   return patientRef.id;
 }
 
@@ -1389,20 +1572,22 @@ export async function closeConsultOneTime(
   actorName: string
 ): Promise<void> {
   const db = requireDb();
-  await updateDoc(doc(db, 'consults', consultId), {
-    status: 'closed',
-    outcome: outcome.trim(),
-    finalRecommendation: finalRecommendation.trim(),
-    resolvedAt: serverTimestamp(),
-    resolvedBy: actorName,
-    updatedBy: actorName,
-    updatedAt: serverTimestamp()
-  });
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'consults', consultId), {
+      status: 'closed',
+      outcome: outcome.trim(),
+      finalRecommendation: finalRecommendation.trim(),
+      resolvedAt: serverTimestamp(),
+      resolvedBy: actorName,
+      updatedBy: actorName,
+      updatedAt: serverTimestamp()
+    })
+  );
 }
 
 export async function hardDeleteConsultAdmin(consultId: string): Promise<void> {
   const db = requireDb();
-  await deleteDoc(doc(db, 'consults', consultId));
+  await commitOfflineSafe(deleteDoc(doc(db, 'consults', consultId)));
 }
 
 // ============================================================================
@@ -1418,7 +1603,7 @@ export async function fetchConsultsForMonth(yearMonth: string): Promise<ConsultR
     where('shiftDate', '>=', start),
     where('shiftDate', '<=', end)
   );
-  const snap = await getDocs(q);
+  const snap = await getDocsOfflineSafe(q);
   const list = snap.docs.map((d) => mapConsultDoc(d.id, d.data()));
   list.sort((a, b) => b.shiftDate.localeCompare(a.shiftDate));
   return list;
@@ -1433,7 +1618,7 @@ export async function fetchPatientsForMonth(yearMonth: string): Promise<Patient[
     where('admissionDate', '>=', start),
     where('admissionDate', '<=', end)
   );
-  const snap = await getDocs(q);
+  const snap = await getDocsOfflineSafe(q);
   const list = snap.docs.map((d) => mapPatientDoc(d.id, d.data()));
   list.sort((a, b) => b.admissionDate.localeCompare(a.admissionDate));
   return list;

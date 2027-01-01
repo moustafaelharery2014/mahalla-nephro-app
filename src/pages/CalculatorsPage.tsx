@@ -22,11 +22,19 @@ import { AmpouleSizeMl, calculateBicarbDeficit } from '../calculators/bicarb';
 import { calculateKtvUrr, KtvAdequacyStatus } from '../calculators/ktv';
 import { calculateSerumOsmolality } from '../calculators/osmolality';
 import { calculateCorrectedSodium } from '../calculators/correctedNa';
+import { calculateCorrectedCalcium, CorrectedCaStatus } from '../calculators/correctedCa';
 import { CalculatorPrefill, PatientSex } from '../types';
 import { normalizeNumericInput, parseNumericValue } from '../utils/numeric';
 import { UnitInput } from '../components/UnitInput';
 
-type CalcTab = 'egfr' | 'abg' | 'bicarb' | 'ktv' | 'osmolality' | 'corrected_na';
+type CalcTab =
+  | 'egfr'
+  | 'abg'
+  | 'bicarb'
+  | 'ktv'
+  | 'osmolality'
+  | 'corrected_na'
+  | 'corrected_ca';
 
 export const CalculatorsPage: React.FC = () => {
   const location = useLocation();
@@ -45,7 +53,7 @@ export const CalculatorsPage: React.FC = () => {
   const [hco3, setHco3] = useState(prefill?.hco3 ?? '');
   const [na, setNa] = useState(prefill?.na ?? '');
   const [cl, setCl] = useState('');
-  const [albumin, setAlbumin] = useState('');
+  const [albumin, setAlbumin] = useState(prefill?.alb ?? '');
 
   // HCO3 Deficit state (simplified: Weight, Current HCO3, Ampoule size)
   const [weightKg, setWeightKg] = useState('');
@@ -68,6 +76,10 @@ export const CalculatorsPage: React.FC = () => {
   // Corrected Sodium state
   const [corrNaMeasured, setCorrNaMeasured] = useState(prefill?.na ?? '');
   const [corrNaGlucose, setCorrNaGlucose] = useState(prefill?.rbs ?? '');
+
+  // Corrected Calcium (Payne) state
+  const [corrCaTotal, setCorrCaTotal] = useState(prefill?.ca ?? '');
+  const [corrCaAlbumin, setCorrCaAlbumin] = useState(prefill?.alb ?? '');
 
   useEffect(() => {
     if (!prefill) return;
@@ -93,6 +105,13 @@ export const CalculatorsPage: React.FC = () => {
       setNa(prefill.na);
       setOsmNa(prefill.na);
       setCorrNaMeasured(prefill.na);
+    }
+    if (prefill.ca) {
+      setCorrCaTotal(prefill.ca);
+    }
+    if (prefill.alb) {
+      setAlbumin(prefill.alb);
+      setCorrCaAlbumin(prefill.alb);
     }
   }, [prefill]);
 
@@ -165,6 +184,14 @@ export const CalculatorsPage: React.FC = () => {
     });
   }, [corrNaMeasured, corrNaGlucose]);
 
+  const correctedCaOutcome = useMemo(() => {
+    if (!corrCaTotal || !corrCaAlbumin) return null;
+    return calculateCorrectedCalcium({
+      totalCa: corrCaTotal,
+      albumin: corrCaAlbumin
+    });
+  }, [corrCaTotal, corrCaAlbumin]);
+
   const tabs: { id: CalcTab; label: string; sub: string; icon: React.ReactNode }[] = [
     {
       id: 'egfr',
@@ -201,6 +228,12 @@ export const CalculatorsPage: React.FC = () => {
       label: 'Corrected Sodium',
       sub: 'تصحيح الصوديوم مع السكر',
       icon: <Sparkles className="w-4 h-4 shrink-0" />
+    },
+    {
+      id: 'corrected_ca',
+      label: 'Corrected Calcium',
+      sub: 'تصحيح الكالسيوم بالألبومين (Payne)',
+      icon: <Sparkles className="w-4 h-4 shrink-0" />
     }
   ];
 
@@ -219,6 +252,14 @@ export const CalculatorsPage: React.FC = () => {
       'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-800',
     optimal:
       'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+  };
+
+  const corrCaBadgeStyle: Record<CorrectedCaStatus, string> = {
+    hypo: 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-800',
+    normal:
+      'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800',
+    hyper:
+      'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800'
   };
 
   return (
@@ -241,16 +282,19 @@ export const CalculatorsPage: React.FC = () => {
         )}
       </div>
 
-      {/* Animated 2 x 3 Tab Bar */}
+      {/* Animated 7-Item Tab Bar (2-col mobile with balanced full-width 7th item; 3-col desktop) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-        {tabs.map((tab) => {
+        {tabs.map((tab, idx) => {
           const active = activeTab === tab.id;
+          const isLastOdd = idx === tabs.length - 1;
           return (
             <button
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
               className={`relative rounded-xl px-2.5 py-2.5 text-center transition-colors ${
+                isLastOdd ? 'col-span-2 sm:col-span-3' : ''
+              } ${
                 active
                   ? 'text-brand-900 dark:text-white'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -1594,6 +1638,152 @@ export const CalculatorsPage: React.FC = () => {
                 )}
               </div>
             )}
+          </div>
+        </motion.div>
+      )}
+
+      {/* Tab 7: Corrected Calcium (Payne Formula) */}
+      {activeTab === 'corrected_ca' && (
+        <motion.div
+          key="corrected_ca"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="space-y-4"
+        >
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-soft space-y-5">
+            <div className="flex flex-wrap items-start sm:items-center justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2
+                    dir="ltr"
+                    className="ltr-field text-base sm:text-lg font-extrabold text-slate-900 dark:text-white leading-snug"
+                  >
+                    Corrected Calcium
+                  </h2>
+                  <span
+                    dir="ltr"
+                    className="ltr-field inline-flex items-center px-2.5 py-0.5 rounded-lg bg-brand-50 dark:bg-brand-950/60 border border-brand-200/80 dark:border-brand-800/80 text-[11px] font-bold text-brand-800 dark:text-brand-300"
+                  >
+                    Payne Formula
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  تصحيح الكالسيوم الكلي بالنسبة لمستوى الألبومين بالدم (
+                  <span dir="ltr" className="ltr-field font-semibold">
+                    Ca + 0.8 × (4.0 - Albumin)
+                  </span>
+                  )
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCorrCaTotal('');
+                  setCorrCaAlbumin('');
+                }}
+                className="shrink-0 inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-brand-700 dark:hover:text-brand-400 transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                مسح
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <UnitInput
+                label="Total Serum Calcium"
+                subLabel="الكالسيوم الكلي (2.0 – 20.0)"
+                unit="mg/dL"
+                placeholder="e.g. 7.4"
+                inputMode="decimal"
+                value={corrCaTotal}
+                onChange={(val) => setCorrCaTotal(normalizeNumericInput(val))}
+              />
+              <UnitInput
+                label="Serum Albumin"
+                subLabel="الألبومين (0.5 – 7.0)"
+                unit="g/dL"
+                placeholder="e.g. 2.5"
+                inputMode="decimal"
+                value={corrCaAlbumin}
+                onChange={(val) => setCorrCaAlbumin(normalizeNumericInput(val))}
+              />
+            </div>
+
+            {correctedCaOutcome?.error && (
+              <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 p-3 text-sm text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                {correctedCaOutcome.error}
+              </div>
+            )}
+
+            {correctedCaOutcome?.result && (
+              <div className="space-y-3">
+                <div className="rounded-2xl border-2 border-brand-600/40 dark:border-brand-500/40 bg-brand-50/70 dark:bg-brand-950/40 p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      dir="ltr"
+                      className="ltr-field text-xs font-extrabold text-brand-800 dark:text-brand-300"
+                    >
+                      Corrected Calcium (Payne)
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold border ${
+                        corrCaBadgeStyle[correctedCaOutcome.result.status]
+                      }`}
+                    >
+                      <span>{correctedCaOutcome.result.statusLabelAr}</span>
+                      <span dir="ltr" className="ltr-field text-[11px] opacity-90">
+                        • {correctedCaOutcome.result.statusLabelEn}
+                      </span>
+                    </span>
+                  </div>
+
+                  <div
+                    dir="ltr"
+                    className="ltr-num text-3xl sm:text-4xl font-extrabold text-brand-800 dark:text-brand-200"
+                  >
+                    {correctedCaOutcome.result.correctedCa.toFixed(2)}{' '}
+                    <span className="text-sm font-bold opacity-75">mg/dL</span>
+                  </div>
+
+                  <div
+                    dir="ltr"
+                    className="ltr-field text-[11px] text-slate-600 dark:text-slate-300 bg-white/80 dark:bg-slate-900/70 rounded-lg px-2.5 py-1.5 border border-brand-200/70 dark:border-brand-800/60 overflow-x-auto"
+                  >
+                    Corrected Ca = {correctedCaOutcome.result.formulaDisplay}
+                  </div>
+                </div>
+
+                {correctedCaOutcome.result.albuminNoteAr && (
+                  <div className="rounded-2xl border border-sky-200 dark:border-sky-800/80 bg-sky-50 dark:bg-sky-950/40 p-3.5 flex items-start gap-2.5">
+                    <Info className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+                    <p className="text-xs sm:text-sm text-sky-900 dark:text-sky-200 leading-relaxed">
+                      {correctedCaOutcome.result.albuminNoteAr}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Clinical Warning Box */}
+            <div className="rounded-2xl border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/40 p-3.5 flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <p className="text-xs sm:text-sm text-amber-900 dark:text-amber-200 leading-relaxed font-medium">
+                ملاحظة إكلينيكية: في حالات القصور الكلوي المتقدم (
+                <span dir="ltr" className="ltr-field font-bold">
+                  CKD/ESRD
+                </span>
+                ) أو اضطراب الحموضة (
+                <span dir="ltr" className="ltr-field font-bold">
+                  Acid-Base
+                </span>
+                )، يظل الكالسيوم المتأين (
+                <span dir="ltr" className="ltr-field font-bold">
+                  Ionized Ca²⁺
+                </span>
+                ) هو الأدق.
+              </p>
+            </div>
           </div>
         </motion.div>
       )}

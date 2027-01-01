@@ -33,6 +33,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { Modal } from '../Modal';
 import { UnitInput } from '../UnitInput';
+import { SmartBPInput } from '../SmartBPInput';
 
 interface Props {
   patientId: string;
@@ -402,15 +403,7 @@ export const PatientProgressTab: React.FC<Props> = ({ patientId, notes, onNotesC
               العلامات الحيوية والداخل / الخارج (Vitals &amp; In/Out)
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              <UnitInput
-                compact
-                label={VITAL_FIELD_META.bp.label}
-                unit={VITAL_FIELD_META.bp.unit}
-                placeholder={VITAL_FIELD_META.bp.placeholder}
-                inputMode={VITAL_FIELD_META.bp.inputMode}
-                value={bp}
-                onChange={(val) => setBp(sanitizeVitalInput('bp', val))}
-              />
+              <SmartBPInput compact value={bp} onChange={setBp} />
               <UnitInput
                 compact
                 label={VITAL_FIELD_META.hr.label}

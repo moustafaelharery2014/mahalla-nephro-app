@@ -70,6 +70,31 @@ interface AppDataContextValue {
   ensureMonthStatsLoaded: (yearMonth: string, forceRefresh?: boolean) => Promise<void>;
 }
 
+const DEPT_WARDS_CACHE_KEY = 'mahalla_nephro_dept_wards_v1';
+
+function readCachedWards(): string[] {
+  try {
+    const raw = window.localStorage.getItem(DEPT_WARDS_CACHE_KEY);
+    if (!raw) return DEFAULT_WARDS;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      const cleaned = mergeWardLists(parsed.filter((v): v is string => typeof v === 'string'));
+      return cleaned.length > 0 ? cleaned : DEFAULT_WARDS;
+    }
+    return DEFAULT_WARDS;
+  } catch {
+    return DEFAULT_WARDS;
+  }
+}
+
+function writeCachedWards(wards: string[]): void {
+  try {
+    window.localStorage.setItem(DEPT_WARDS_CACHE_KEY, JSON.stringify(wards));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 const AppDataContext = createContext<AppDataContextValue | undefined>(undefined);
 
 export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -78,8 +103,8 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // Cairo 8:00 AM shift date (checks every 60s, updates only when date rolls over)
   const [currentShiftDate, setCurrentShiftDate] = useState<string>(() => getCairoShiftDate());
 
-  // One-time cached settings/department wards
-  const [wards, setWards] = useState<string[]>(DEFAULT_WARDS);
+  // Instant cached settings/department wards (bootstrapped from localStorage, refreshed once via getDoc)
+  const [wards, setWards] = useState<string[]>(() => readCachedWards());
 
   // Core top-level real-time data (zero churn across tab switches)
   const [activePatients, setActivePatients] = useState<Patient[]>([]);
@@ -119,12 +144,17 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // 1) One-time getDoc for settings/department on login (NO onSnapshot)
   const refreshDepartmentSettings = useCallback(async () => {
     const settings = await fetchDepartmentSettingsOnce();
-    setWards(mergeWardLists(settings.wards));
+    const cleaned = mergeWardLists(settings.wards);
+    const finalWards = cleaned.length > 0 ? cleaned : DEFAULT_WARDS;
+    setWards(finalWards);
+    writeCachedWards(finalWards);
   }, []);
 
   const setWardsLocally = useCallback((nextWards: string[]) => {
     const cleaned = mergeWardLists(nextWards);
-    setWards(cleaned.length > 0 ? cleaned : DEFAULT_WARDS);
+    const finalWards = cleaned.length > 0 ? cleaned : DEFAULT_WARDS;
+    setWards(finalWards);
+    writeCachedWards(finalWards);
   }, []);
 
   useEffect(() => {
@@ -145,9 +175,14 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     let cancelled = false;
+    // Immediately bootstrap from localStorage while silently refreshing from Firestore
+    setWards(readCachedWards());
     fetchDepartmentSettingsOnce().then((settings) => {
       if (!cancelled) {
-        setWards(mergeWardLists(settings.wards));
+        const cleaned = mergeWardLists(settings.wards);
+        const finalWards = cleaned.length > 0 ? cleaned : DEFAULT_WARDS;
+        setWards(finalWards);
+        writeCachedWards(finalWards);
       }
     });
 

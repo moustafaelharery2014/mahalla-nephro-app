@@ -8,6 +8,7 @@ import {
   Clock,
   Edit3,
   FilePlus,
+  ScanLine,
   Siren,
   Trash2
 } from 'lucide-react';
@@ -18,8 +19,12 @@ import {
   hardDeleteConsultAdmin,
   updateConsultDetails
 } from '../services/firestoreService';
-import { AdmissionType, ConsultRecord, ConsultType, PatientSex } from '../types';
-import { ADMISSION_TYPE_META, CONSULT_CLOSE_OUTCOMES } from '../utils/constants';
+import { AdmissionType, ConsultRecord, ConsultType, ImagingContrast, PatientSex } from '../types';
+import {
+  ADMISSION_TYPE_META,
+  CONSULT_CLOSE_OUTCOMES,
+  orderComplaintTagsWithDclFirst
+} from '../utils/constants';
 import { formatTimestampCairo, getPreviousShiftDate } from '../utils/cairoTime';
 import { normalizeNumericInput, parseNumericValue } from '../utils/numeric';
 import { useAuth } from '../contexts/AuthContext';
@@ -27,6 +32,15 @@ import { useAppData } from '../contexts/AppDataContext';
 import { Modal } from '../components/Modal';
 import { WardSelector } from '../components/WardSelector';
 import { UnitInput } from '../components/UnitInput';
+import { SmartBPInput } from '../components/SmartBPInput';
+import {
+  ComplaintChecklist,
+  ComplaintTagsPills,
+  DclAlertBadge,
+  PmhChecklist,
+  PmhTagsPills
+} from '../components/ClinicalChecklists';
+import { InitialImagingSection } from '../components/InitialImagingSection';
 import { sanitizeVitalInput, VITAL_FIELD_META } from '../utils/vitals';
 import { resolveWardSelection } from '../utils/wards';
 
@@ -52,7 +66,9 @@ export const ConsultsPage: React.FC = () => {
   const [age, setAge] = useState('');
   const [sex, setSex] = useState<PatientSex>('male');
   const [referringDepartment, setReferringDepartment] = useState('');
+  const [complaintTags, setComplaintTags] = useState<string[]>([]);
   const [complaintHpi, setComplaintHpi] = useState('');
+  const [pmhTags, setPmhTags] = useState<string[]>([]);
   const [pmh, setPmh] = useState('');
   const [provisionalDiagnosis, setProvisionalDiagnosis] = useState('');
   const [bp, setBp] = useState('');
@@ -69,6 +85,9 @@ export const ConsultsPage: React.FC = () => {
   const [initialHco3, setInitialHco3] = useState('');
   const [initialPco2, setInitialPco2] = useState('');
   const [initialLabsText, setInitialLabsText] = useState('');
+  const [initialImagingType, setInitialImagingType] = useState('');
+  const [initialImagingContrast, setInitialImagingContrast] = useState<ImagingContrast | ''>('');
+  const [initialImagingFindings, setInitialImagingFindings] = useState('');
   const [notes, setNotes] = useState('');
   const [savingForm, setSavingForm] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -120,7 +139,9 @@ export const ConsultsPage: React.FC = () => {
     setAge('');
     setSex('male');
     setReferringDepartment(type === 'er' ? 'الاستقبال' : '');
+    setComplaintTags([]);
     setComplaintHpi('');
+    setPmhTags([]);
     setPmh('');
     setProvisionalDiagnosis('');
     setBp('');
@@ -137,6 +158,9 @@ export const ConsultsPage: React.FC = () => {
     setInitialHco3('');
     setInitialPco2('');
     setInitialLabsText('');
+    setInitialImagingType('');
+    setInitialImagingContrast('');
+    setInitialImagingFindings('');
     setNotes('');
     setFormError(null);
     setFormOpen(true);
@@ -150,7 +174,9 @@ export const ConsultsPage: React.FC = () => {
     setAge(c.age !== null ? String(c.age) : '');
     setSex(c.sex);
     setReferringDepartment(c.referringDepartment);
+    setComplaintTags(c.complaintTags ?? []);
     setComplaintHpi(c.complaintHpi);
+    setPmhTags(c.pmhTags ?? []);
     setPmh(c.pmh);
     setProvisionalDiagnosis(c.provisionalDiagnosis);
     setBp(sanitizeVitalInput('bp', c.initialVitals.bp));
@@ -167,6 +193,9 @@ export const ConsultsPage: React.FC = () => {
     setInitialHco3(c.initialHco3 ?? '');
     setInitialPco2(c.initialPco2 ?? '');
     setInitialLabsText(c.initialLabsText);
+    setInitialImagingType(c.initialImagingType ?? '');
+    setInitialImagingContrast(c.initialImagingContrast ?? '');
+    setInitialImagingFindings(c.initialImagingFindings ?? '');
     setNotes(c.notes);
     setFormError(null);
     setFormOpen(true);
@@ -198,7 +227,9 @@ export const ConsultsPage: React.FC = () => {
         referringDepartment:
           referringDepartment.trim() || (consultType === 'er' ? 'الاستقبال' : 'قسم آخر'),
         complaintHpi: complaintHpi.trim(),
+        complaintTags: orderComplaintTagsWithDclFirst(complaintTags),
         pmh: pmh.trim(),
+        pmhTags,
         provisionalDiagnosis: provisionalDiagnosis.trim(),
         initialVitals: {
           bp: sanitizeVitalInput('bp', bp),
@@ -216,6 +247,9 @@ export const ConsultsPage: React.FC = () => {
         initialHco3: initialHco3.trim(),
         initialPco2: initialPco2.trim(),
         initialLabsText: initialLabsText.trim(),
+        initialImagingType: initialImagingType.trim(),
+        initialImagingContrast,
+        initialImagingFindings: initialImagingFindings.trim(),
         notes: notes.trim()
       };
 
@@ -419,6 +453,11 @@ export const ConsultsPage: React.FC = () => {
                         <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
                           {c.patientName}
                         </h3>
+                        <DclAlertBadge
+                          complaintTags={c.complaintTags}
+                          complaintHpi={c.complaintHpi}
+                          size="sm"
+                        />
                         {isCarriedOver && (
                           <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-700">
                             مُرحّل من الشفت السابق
@@ -463,11 +502,56 @@ export const ConsultsPage: React.FC = () => {
                     </div>
                   )}
 
-                  {c.complaintHpi && (
-                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-                      <span className="font-bold text-slate-500">الشكوى: </span>
-                      {c.complaintHpi}
-                    </p>
+                  {((c.complaintTags && c.complaintTags.length > 0) || c.complaintHpi) && (
+                    <div className="space-y-1">
+                      <div className="text-xs font-bold text-slate-500">الشكوى (Complaint):</div>
+                      <ComplaintTagsPills
+                        tags={c.complaintTags}
+                        complaintHpi={c.complaintHpi}
+                      />
+                      {c.complaintHpi && (
+                        <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                          {c.complaintHpi}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {((c.pmhTags && c.pmhTags.length > 0) || c.pmh) && (
+                    <div className="space-y-1">
+                      <div className="text-xs font-bold text-slate-500">التاريخ المرضي (PMH):</div>
+                      <PmhTagsPills tags={c.pmhTags} />
+                      {c.pmh && (
+                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {c.pmh}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Initial Imaging / ER POCUS on Consult Card */}
+                  {(c.initialImagingType || c.initialImagingFindings) && (
+                    <div className="rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200/80 dark:border-teal-800/60 p-2.5 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-extrabold text-teal-900 dark:text-teal-200">
+                        <ScanLine className="w-3.5 h-3.5 shrink-0" />
+                        <span dir="ltr" className="ltr-field">
+                          {c.initialImagingType || 'Initial Imaging'}
+                        </span>
+                        {c.initialImagingContrast && (
+                          <span
+                            dir="ltr"
+                            className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-900/80 text-[10px] font-bold border border-teal-200 dark:border-teal-800"
+                          >
+                            {c.initialImagingContrast}
+                          </span>
+                        )}
+                      </div>
+                      {c.initialImagingFindings && (
+                        <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+                          {c.initialImagingFindings}
+                        </p>
+                      )}
+                    </div>
                   )}
 
                   {/* Quick Key Labs */}
@@ -721,26 +805,30 @@ export const ConsultsPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-3">
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                الشكوى وتاريخ المرض (HPI)
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                الشكوى وتاريخ المرض (Complaint &amp; HPI)
               </label>
+              <ComplaintChecklist selected={complaintTags} onChange={setComplaintTags} />
               <textarea
                 rows={2}
                 value={complaintHpi}
                 onChange={(e) => setComplaintHpi(e.target.value)}
+                placeholder="تفاصيل إضافية عن الشكوى والمدة..."
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
                 التاريخ المرضي (PMH)
               </label>
+              <PmhChecklist selected={pmhTags} onChange={setPmhTags} />
               <textarea
                 rows={2}
                 value={pmh}
                 onChange={(e) => setPmh(e.target.value)}
+                placeholder="تفاصيل إضافية عن التاريخ المرضي..."
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm"
               />
             </div>
@@ -751,15 +839,7 @@ export const ConsultsPage: React.FC = () => {
               العلامات الحيوية
             </label>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              <UnitInput
-                compact
-                label={VITAL_FIELD_META.bp.label}
-                unit={VITAL_FIELD_META.bp.unit}
-                placeholder={VITAL_FIELD_META.bp.placeholder}
-                inputMode={VITAL_FIELD_META.bp.inputMode}
-                value={bp}
-                onChange={(val) => setBp(sanitizeVitalInput('bp', val))}
-              />
+              <SmartBPInput compact value={bp} onChange={setBp} />
               <UnitInput
                 compact
                 label={VITAL_FIELD_META.hr.label}
@@ -836,17 +916,27 @@ export const ConsultsPage: React.FC = () => {
             </div>
             <div>
               <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                معامل أو أشعات إضافية
+                معامل إضافية
               </label>
               <input
                 type="text"
                 value={initialLabsText}
                 onChange={(e) => setInitialLabsText(e.target.value)}
-                placeholder="معامل أو أشعات إضافية..."
+                placeholder="معامل إضافية..."
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs font-semibold"
               />
             </div>
           </div>
+
+          {/* Optional Initial Imaging / ER POCUS */}
+          <InitialImagingSection
+            imagingType={initialImagingType}
+            imagingContrast={initialImagingContrast}
+            imagingFindings={initialImagingFindings}
+            onChangeType={setInitialImagingType}
+            onChangeContrast={setInitialImagingContrast}
+            onChangeFindings={setInitialImagingFindings}
+          />
 
           <div>
             <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">

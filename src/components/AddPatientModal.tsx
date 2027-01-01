@@ -3,8 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import { Modal } from './Modal';
 import { WardSelector } from './WardSelector';
 import { UnitInput } from './UnitInput';
-import { AdmissionType, PatientOrigin, PatientSex } from '../types';
-import { ADMISSION_TYPE_META, ORIGIN_META } from '../utils/constants';
+import { SmartBPInput } from './SmartBPInput';
+import { ComplaintChecklist, PmhChecklist } from './ClinicalChecklists';
+import { InitialImagingSection } from './InitialImagingSection';
+import { AdmissionType, ImagingContrast, PatientOrigin, PatientSex } from '../types';
+import { ADMISSION_TYPE_META, ORIGIN_META, orderComplaintTagsWithDclFirst } from '../utils/constants';
 import { getCairoDateString } from '../utils/cairoTime';
 import { normalizeNumericInput, parseNumericValue } from '../utils/numeric';
 import { sanitizeVitalInput, VITAL_FIELD_META } from '../utils/vitals';
@@ -34,7 +37,9 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
   const [admissionDate, setAdmissionDate] = useState(() => getCairoDateString());
   const [origin, setOrigin] = useState<PatientOrigin>('direct');
   const [provisionalDiagnosis, setProvisionalDiagnosis] = useState('');
+  const [complaintTags, setComplaintTags] = useState<string[]>([]);
   const [complaintHpi, setComplaintHpi] = useState('');
+  const [pmhTags, setPmhTags] = useState<string[]>([]);
   const [pmh, setPmh] = useState('');
   const [bp, setBp] = useState('');
   const [hr, setHr] = useState('');
@@ -44,6 +49,9 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
   const [rbs, setRbs] = useState('');
   const [generalExam, setGeneralExam] = useState('');
   const [localExam, setLocalExam] = useState('');
+  const [initialImagingType, setInitialImagingType] = useState('');
+  const [initialImagingContrast, setInitialImagingContrast] = useState<ImagingContrast | ''>('');
+  const [initialImagingFindings, setInitialImagingFindings] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -69,7 +77,9 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
     setAdmissionDate(getCairoDateString());
     setOrigin('direct');
     setProvisionalDiagnosis('');
+    setComplaintTags([]);
     setComplaintHpi('');
+    setPmhTags([]);
     setPmh('');
     setBp('');
     setHr('');
@@ -79,6 +89,9 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
     setRbs('');
     setGeneralExam('');
     setLocalExam('');
+    setInitialImagingType('');
+    setInitialImagingContrast('');
+    setInitialImagingFindings('');
     setError(null);
   };
 
@@ -118,7 +131,9 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
           admissionDate: admissionDate || getCairoDateString(),
           origin,
           complaintHpi: complaintHpi.trim(),
+          complaintTags: orderComplaintTagsWithDclFirst(complaintTags),
           pmh: pmh.trim(),
+          pmhTags,
           provisionalDiagnosis: provisionalDiagnosis.trim(),
           initialVitals: {
             bp: sanitizeVitalInput('bp', bp),
@@ -129,7 +144,10 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
             ...(cleanedRbs ? { rbs: cleanedRbs } : {})
           },
           generalExam: generalExam.trim(),
-          localExam: localExam.trim()
+          localExam: localExam.trim(),
+          initialImagingType: initialImagingType.trim(),
+          initialImagingContrast,
+          initialImagingFindings: initialImagingFindings.trim()
         },
         profile.displayName
       );
@@ -293,27 +311,33 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
           />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {/* Complaint & Present History with Quick Checklist (DCL first) */}
+        <div className="space-y-3">
           <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-              الشكوى وتاريخ المرض (Complaint & HPI)
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+              الشكوى وتاريخ المرض (Complaint &amp; HPI)
             </label>
+            <ComplaintChecklist selected={complaintTags} onChange={setComplaintTags} />
             <textarea
               rows={2}
               value={complaintHpi}
               onChange={(e) => setComplaintHpi(e.target.value)}
+              placeholder="تفاصيل إضافية عن الشكوى والمدة..."
               className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
             />
           </div>
+
+          {/* Past Medical History with Quick Checklist */}
           <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
               التاريخ المرضي السابق (PMH)
             </label>
+            <PmhChecklist selected={pmhTags} onChange={setPmhTags} />
             <textarea
               rows={2}
               value={pmh}
               onChange={(e) => setPmh(e.target.value)}
-              placeholder="DM, HTN, CKD, IHD, HCV..."
+              placeholder="ملاحظات إضافية عن التاريخ المرضي أو العمليات أو الأدوية المزمنة..."
               className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
             />
           </div>
@@ -324,15 +348,7 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
             العلامات الحيوية المبدئية (Initial Vitals)
           </label>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-            <UnitInput
-              compact
-              label={VITAL_FIELD_META.bp.label}
-              unit={VITAL_FIELD_META.bp.unit}
-              placeholder={VITAL_FIELD_META.bp.placeholder}
-              inputMode={VITAL_FIELD_META.bp.inputMode}
-              value={bp}
-              onChange={(val) => setBp(sanitizeVitalInput('bp', val))}
-            />
+            <SmartBPInput compact value={bp} onChange={setBp} />
             <UnitInput
               compact
               label={VITAL_FIELD_META.hr.label}
@@ -405,6 +421,16 @@ export const AddPatientModal: React.FC<AddPatientModalProps> = ({ open, onClose 
             />
           </div>
         </div>
+
+        {/* Optional Initial Imaging / ER POCUS */}
+        <InitialImagingSection
+          imagingType={initialImagingType}
+          imagingContrast={initialImagingContrast}
+          imagingFindings={initialImagingFindings}
+          onChangeType={setInitialImagingType}
+          onChangeContrast={setInitialImagingContrast}
+          onChangeFindings={setInitialImagingFindings}
+        />
 
         {error && (
           <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 p-3 text-xs font-semibold text-rose-700 dark:text-rose-300">

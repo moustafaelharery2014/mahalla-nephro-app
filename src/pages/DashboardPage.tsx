@@ -18,6 +18,7 @@ import { getLabSeverity } from '../utils/numeric';
 import { formatDateArabic } from '../utils/cairoTime';
 import { mergeWardLists } from '../utils/wards';
 import { AddPatientModal } from '../components/AddPatientModal';
+import { DclAlertBadge } from '../components/ClinicalChecklists';
 
 export const DashboardPage: React.FC = () => {
   const {
@@ -327,9 +328,15 @@ export const DashboardPage: React.FC = () => {
                               >
                                 <div className="flex items-start justify-between gap-2">
                                   <div className="min-w-0">
-                                    <h3 className="font-extrabold text-slate-900 dark:text-white truncate text-base">
-                                      {patient.name}
-                                    </h3>
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <h3 className="font-extrabold text-slate-900 dark:text-white truncate text-base">
+                                        {patient.name}
+                                      </h3>
+                                      <DclAlertBadge
+                                        complaintTags={patient.complaintTags}
+                                        complaintHpi={patient.complaintHpi}
+                                      />
+                                    </div>
                                     <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-1.5">
                                       <span>
                                         {patient.age !== null ? `${patient.age} سنة` : 'العمر غير مسجل'}

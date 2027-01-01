@@ -6,8 +6,14 @@ import {
   signOut as firebaseSignOut,
   User
 } from 'firebase/auth';
-import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
-import { UserProfile } from '../types';
+import {
+  doc,
+  getDocFromCache,
+  onSnapshot,
+  serverTimestamp,
+  setDoc
+} from 'firebase/firestore';
+import { UserProfile, UserRole, UserStatus } from '../types';
 import {
   auth,
   db,
@@ -18,6 +24,67 @@ import {
   usernameToInternalEmail,
   validateUsername
 } from '../services/firebase';
+import { commitOfflineSafe, resetPendingOfflineWrites } from '../utils/offlineWrite';
+
+const AUTH_PROFILE_CACHE_KEY = 'mahalla_nephro_auth_profile_v1';
+
+interface CachedProfileSnapshot {
+  uid: string;
+  displayName: string;
+  username: string;
+  role: UserRole;
+  status: UserStatus;
+}
+
+function readCachedProfile(expectedUid?: string): UserProfile | null {
+  try {
+    const raw = window.localStorage.getItem(AUTH_PROFILE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedProfileSnapshot>;
+    if (!parsed || typeof parsed.uid !== 'string' || !parsed.uid) return null;
+    if (expectedUid && parsed.uid !== expectedUid) return null;
+    if (parsed.status === 'disabled' || parsed.status === 'rejected') return null;
+    return {
+      uid: parsed.uid,
+      displayName: String(parsed.displayName ?? ''),
+      username: String(parsed.username ?? ''),
+      role: (parsed.role as UserRole) ?? 'member',
+      status: (parsed.status as UserStatus) ?? 'pending',
+      createdAt: null,
+      updatedAt: null
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedProfile(profile: UserProfile | null): void {
+  try {
+    if (!profile || profile.status === 'disabled' || profile.status === 'rejected') {
+      window.localStorage.removeItem(AUTH_PROFILE_CACHE_KEY);
+      return;
+    }
+    const payload: CachedProfileSnapshot = {
+      uid: profile.uid,
+      displayName: profile.displayName,
+      username: profile.username,
+      role: profile.role,
+      status: profile.status
+    };
+    window.localStorage.setItem(AUTH_PROFILE_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota/privacy-mode errors
+  }
+}
+
+export function clearAllAuthAndDepartmentCaches(): void {
+  try {
+    window.localStorage.removeItem(AUTH_PROFILE_CACHE_KEY);
+    window.localStorage.removeItem('mahalla_nephro_dept_wards_v1');
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 interface AuthContextValue {
   firebaseUser: User | null;
@@ -55,7 +122,7 @@ function translateAuthError(code?: string): string {
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(() => readCachedProfile());
   const [loading, setLoading] = useState<boolean>(isFirebaseConfigured);
 
   useEffect(() => {
@@ -78,28 +145,70 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (!user) {
         setProfile(null);
+        clearAllAuthAndDepartmentCaches();
+        resetPendingOfflineWrites();
         setLoading(false);
         return;
       }
 
-      setLoading(true);
       const userRef = doc(dbInstance, 'users', user.uid);
+
+      // Instant boot (<200ms): bootstrap immediately from localStorage cache if available
+      const cached = readCachedProfile(user.uid);
+      if (cached) {
+        setProfile(cached);
+        setLoading(false);
+      } else {
+        // Secondary instant fallback: try IndexedDB cache before waiting on server
+        getDocFromCache(userRef)
+          .then((cacheSnap) => {
+            if (cacheSnap.exists()) {
+              const data = cacheSnap.data();
+              const resolved: UserProfile = {
+                uid: data.uid ?? user.uid,
+                displayName: data.displayName ?? '',
+                username: data.username ?? '',
+                role: (data.role as UserRole) ?? 'member',
+                status: (data.status as UserStatus) ?? 'pending',
+                createdAt: data.createdAt ?? null,
+                updatedAt: data.updatedAt ?? null
+              };
+              setProfile(resolved);
+              writeCachedProfile(resolved);
+              setLoading(false);
+            }
+          })
+          .catch(() => {
+            // Cache miss on fresh device; live onSnapshot below will resolve
+          });
+      }
+
+      // Silently verify & stay synced with the user's own profile in the background
       unsubscribeProfile = onSnapshot(
         userRef,
         (snap) => {
           if (snap.exists()) {
             const data = snap.data();
-            setProfile({
+            const liveProfile: UserProfile = {
               uid: data.uid ?? user.uid,
               displayName: data.displayName ?? '',
               username: data.username ?? '',
-              role: data.role ?? 'member',
-              status: data.status ?? 'pending',
+              role: (data.role as UserRole) ?? 'member',
+              status: (data.status as UserStatus) ?? 'pending',
               createdAt: data.createdAt ?? null,
               updatedAt: data.updatedAt ?? null
-            });
+            };
+            setProfile(liveProfile);
+            // Immediately clear local cache if account was disabled or rejected
+            if (liveProfile.status === 'disabled' || liveProfile.status === 'rejected') {
+              clearAllAuthAndDepartmentCaches();
+            } else {
+              writeCachedProfile(liveProfile);
+            }
           } else {
+            // Account deleted/revoked from Firestore
             setProfile(null);
+            clearAllAuthAndDepartmentCaches();
           }
           setLoading(false);
         },
@@ -147,14 +256,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     try {
       const cred = await createUserWithEmailAndPassword(requireAuth(), email, password);
-      await setDoc(doc(requireDb(), 'users', cred.user.uid), {
-        uid: cred.user.uid,
-        displayName: cleanName,
-        username: normalizedUsername,
-        role: 'member',
-        status: 'pending',
-        createdAt: serverTimestamp()
-      });
+      await commitOfflineSafe(
+        setDoc(doc(requireDb(), 'users', cred.user.uid), {
+          uid: cred.user.uid,
+          displayName: cleanName,
+          username: normalizedUsername,
+          role: 'member',
+          status: 'pending',
+          createdAt: serverTimestamp()
+        }),
+        { silentToast: true }
+      );
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
       throw new Error(translateAuthError(code));
@@ -162,6 +274,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const signOut = async () => {
+    clearAllAuthAndDepartmentCaches();
+    resetPendingOfflineWrites();
     if (!auth) return;
     await firebaseSignOut(auth);
   };

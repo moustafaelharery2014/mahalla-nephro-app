@@ -187,5 +187,93 @@ export function imagingRequiresContrast(studyType: string): boolean {
 
 export function isUltrasoundStudy(studyType: string): boolean {
   const upper = studyType.trim().toUpperCase();
-  return upper.includes('U/S') || upper.includes('ULTRASOUND') || upper.includes('DOPPLER');
+  return (
+    upper.includes('U/S') ||
+    upper.includes('ULTRASOUND') ||
+    upper.includes('DOPPLER') ||
+    upper.includes('POCUS')
+  );
+}
+
+export const PMH_QUICK_TAGS: string[] = [
+  'DM',
+  'HTN',
+  'CKD',
+  'ESRD on HD',
+  'IHD',
+  'HF',
+  'AF',
+  'Stroke / CVA',
+  'CLD / HCV',
+  'BA / COPD',
+  'SLE / Autoimmune',
+  'Stones / BPH',
+  'Malignancy'
+];
+
+// DCL is strictly placed FIRST for neurological priority
+export const COMPLAINT_QUICK_TAGS: string[] = [
+  'DCL',
+  'Drowsiness',
+  'Convulsions',
+  'Fatigue',
+  'Nausea',
+  'Vomiting',
+  'Diarrhea',
+  'Anuria',
+  'Oliguria',
+  'Loin / Flank Pain',
+  'Dysuria',
+  'Hematuria',
+  'LL / Gen. Edema',
+  'Dyspnea / Orthopnea',
+  'Fever',
+  'Pruritus'
+];
+
+export const INITIAL_IMAGING_CHIPS: string[] = [
+  'ER POCUS',
+  'Pelvi-abdominal & Renal U/S',
+  'CXR',
+  'CT KUB',
+  'CT Chest',
+  'CT Brain',
+  'Echo'
+];
+
+/**
+ * Returns true if DCL is present in complaintTags OR as a standalone word (case-insensitive)
+ * inside free-text complaint/HPI.
+ */
+export function hasDclAlert(complaintTags?: string[], complaintText?: string): boolean {
+  if (Array.isArray(complaintTags)) {
+    if (complaintTags.some((t) => t.trim().toUpperCase() === 'DCL')) return true;
+  }
+  if (typeof complaintText === 'string' && complaintText.trim()) {
+    if (/\bDCL\b/i.test(complaintText)) return true;
+  }
+  return false;
+}
+
+/**
+ * Ensures `DCL` ALWAYS appears FIRST in complaint tag lists if present.
+ */
+export function orderComplaintTagsWithDclFirst(tags?: string[]): string[] {
+  if (!Array.isArray(tags) || tags.length === 0) return [];
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of tags) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(clean);
+  }
+  const dclIdx = unique.findIndex((t) => t.toUpperCase() === 'DCL');
+  if (dclIdx > 0) {
+    const [dcl] = unique.splice(dclIdx, 1);
+    unique.unshift(dcl);
+  }
+  return unique;
 }

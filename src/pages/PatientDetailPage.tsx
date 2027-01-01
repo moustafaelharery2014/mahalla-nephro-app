@@ -18,6 +18,7 @@ import {
   RefreshCw,
   RotateCcw,
   Scan,
+  ScanLine,
   Trash2
 } from 'lucide-react';
 import {
@@ -52,6 +53,11 @@ import { useAppData } from '../contexts/AppDataContext';
 import { Modal } from '../components/Modal';
 import { WardSelector } from '../components/WardSelector';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import {
+  ComplaintTagsPills,
+  DclAlertBadge,
+  PmhTagsPills
+} from '../components/ClinicalChecklists';
 import { EditPatientModal } from '../components/patient/EditPatientModal';
 import { TransferWardModal } from '../components/patient/TransferWardModal';
 import { TransferHistoryTimeline } from '../components/patient/TransferHistoryTimeline';
@@ -308,12 +314,33 @@ export const PatientDetailPage: React.FC = () => {
   const calculatorPrefill = useMemo<CalculatorPrefill>(() => {
     if (!patient) return {};
     const panelLabs = labs.filter((l) => l.recordType === 'panel');
-    const latestLabVal = (field: 'cr' | 'urea' | 'rbs' | 'ph' | 'pco2' | 'hco3' | 'na') => {
+    const latestLabVal = (field: 'cr' | 'urea' | 'rbs' | 'ph' | 'pco2' | 'hco3' | 'na' | 'ca') => {
       const fromPanel = panelLabs.find((l) => l[field]?.trim())?.[field]?.trim();
       if (fromPanel) return fromPanel;
+      if (field === 'ca') {
+        for (const l of panelLabs) {
+          if (!l.customLabs) continue;
+          const match = Object.entries(l.customLabs).find(
+            ([k, v]) => /^ca$/i.test(k.trim()) && v.trim()
+          );
+          if (match) return match[1].trim();
+        }
+      }
       const snapVal = patient.latestLabs?.[field];
       return snapVal !== undefined && snapVal !== null ? String(snapVal) : undefined;
     };
+
+    const latestAlb = (() => {
+      for (const l of panelLabs) {
+        if (!l.customLabs) continue;
+        const match = Object.entries(l.customLabs).find(
+          ([k, v]) => /^(alb|albumin)$/i.test(k.trim()) && v.trim()
+        );
+        if (match) return match[1].trim();
+      }
+      const snapVal = patient.latestLabs?.alb;
+      return snapVal !== undefined && snapVal !== null ? String(snapVal) : undefined;
+    })();
 
     const latestProgressRbs = progressNotes.find((n) => n.vitals?.rbs?.trim())?.vitals?.rbs?.trim();
     const resolvedRbs =
@@ -330,6 +357,8 @@ export const PatientDetailPage: React.FC = () => {
       pco2: latestLabVal('pco2'),
       hco3: latestLabVal('hco3'),
       na: latestLabVal('na'),
+      ca: latestLabVal('ca'),
+      alb: latestAlb,
       defaultTab: 'egfr'
     };
   }, [patient, labs, progressNotes]);
@@ -451,8 +480,14 @@ export const PatientDetailPage: React.FC = () => {
   const activeDrugsCount = drugs.filter((d) => d.status === 'active').length;
   const totalCulturesCount = cultures.length + legacyCultureLabs.length;
   const pendingCulturesCount = cultures.filter((c) => c.status === 'pending').length;
+  const hasInitialImaging = Boolean(
+    patient.initialImagingType?.trim() || patient.initialImagingFindings?.trim()
+  );
   const totalImagingCount =
-    imagingStudies.length + patient.ultrasoundNotes.length + patient.otherRadiologyNotes.length;
+    imagingStudies.length +
+    (hasInitialImaging ? 1 : 0) +
+    patient.ultrasoundNotes.length +
+    patient.otherRadiologyNotes.length;
   const pendingImagingCount = imagingStudies.filter((s) => s.status === 'pending').length;
 
   // Exact 6 top-level clinical tabs in logical order (show count badge once loaded)
@@ -524,9 +559,16 @@ export const PatientDetailPage: React.FC = () => {
                   <ArrowRight className="w-4 h-4" />
                 </button>
                 <div className="min-w-0">
-                  <h1 className="text-lg sm:text-2xl font-extrabold text-slate-900 dark:text-white truncate">
-                    {patient.name}
-                  </h1>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h1 className="text-lg sm:text-2xl font-extrabold text-slate-900 dark:text-white truncate">
+                      {patient.name}
+                    </h1>
+                    <DclAlertBadge
+                      complaintTags={patient.complaintTags}
+                      complaintHpi={patient.complaintHpi}
+                      size="sm"
+                    />
+                  </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-1.5">
                     <span>{patient.age !== null ? `${patient.age} سنة` : 'العمر غير مسجل'}</span>
                     <span>•</span>
@@ -666,20 +708,26 @@ export const PatientDetailPage: React.FC = () => {
             {assessmentExpanded && (
               <div className="mt-3 space-y-3 text-xs sm:text-sm">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 p-3 space-y-1">
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 p-3 space-y-1.5">
                     <div className="text-[11px] font-bold text-slate-500">
                       الشكوى وتاريخ المرض (Complaint &amp; HPI)
                     </div>
+                    <ComplaintTagsPills
+                      tags={patient.complaintTags}
+                      complaintHpi={patient.complaintHpi}
+                    />
                     <p className="text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
-                      {patient.complaintHpi || '—'}
+                      {patient.complaintHpi ||
+                        ((patient.complaintTags?.length ?? 0) === 0 ? '—' : '')}
                     </p>
                   </div>
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 p-3 space-y-1">
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 p-3 space-y-1.5">
                     <div className="text-[11px] font-bold text-slate-500">
                       التاريخ المرضي السابق (PMH)
                     </div>
+                    <PmhTagsPills tags={patient.pmhTags} />
                     <p className="text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
-                      {patient.pmh || '—'}
+                      {patient.pmh || ((patient.pmhTags?.length ?? 0) === 0 ? '—' : '')}
                     </p>
                   </div>
                 </div>
@@ -724,6 +772,32 @@ export const PatientDetailPage: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Initial Imaging / ER POCUS inside Initial Assessment */}
+                {hasInitialImaging && (
+                  <div className="rounded-xl border border-teal-200 dark:border-teal-800/80 bg-teal-50/60 dark:bg-teal-950/30 p-3 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-extrabold text-teal-900 dark:text-teal-200">
+                      <ScanLine className="w-3.5 h-3.5 shrink-0" />
+                      <span>الأشعة الأولية / POCUS الاستقبال:</span>
+                      <span dir="ltr" className="ltr-field">
+                        {patient.initialImagingType || 'Initial Imaging'}
+                      </span>
+                      {patient.initialImagingContrast && (
+                        <span
+                          dir="ltr"
+                          className="ltr-field px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-900/80 text-[10px] font-bold border border-teal-200 dark:border-teal-800"
+                        >
+                          {patient.initialImagingContrast}
+                        </span>
+                      )}
+                    </div>
+                    {patient.initialImagingFindings && (
+                      <p className="text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                        {patient.initialImagingFindings}
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {patient.followUpType && (
                   <div className="text-xs text-slate-600 dark:text-slate-300">
                     <span className="font-bold text-slate-500">نوع المتابعة: </span>
@@ -754,7 +828,8 @@ export const PatientDetailPage: React.FC = () => {
                 { id: 'bicarb', label: 'HCO3 Deficit' },
                 { id: 'ktv', label: 'Kt/V & URR' },
                 { id: 'osmolality', label: 'Serum Osmolality' },
-                { id: 'corrected_na', label: 'Corrected Sodium' }
+                { id: 'corrected_na', label: 'Corrected Sodium' },
+                { id: 'corrected_ca', label: 'Corrected Calcium' }
               ] as const
             ).map((calc) => (
               <button
@@ -888,6 +963,7 @@ export const PatientDetailPage: React.FC = () => {
                   patient={patient}
                   imagingStudies={imagingStudies}
                   onImagingChange={setImagingStudies}
+                  onEditInitialImaging={() => setEditModalOpen(true)}
                 />
               )}
               {activeTab === 'hd' && (
